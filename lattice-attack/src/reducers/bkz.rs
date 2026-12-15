@@ -494,7 +494,6 @@ mod tests {
 		let mut ws = Workspace::new(inst.start_basis().rows);
 		assert!(lll(&mut ws, 0, d, DEFAULT_DELTA, DEFAULT_ETA, &mut || false));
 		let (k, n) = (3, 12);
-		let before = potential_bits(&mut ws);
 		let old_rk = ws.r[k];
 		let (x, norm_sq) =
 			enumerate(&ws, k, n, ws.r[k] * (1.0 - 1e-6), &mut || false).expect("improvement");
@@ -504,10 +503,11 @@ mod tests {
 		ws.invalidate_from(0);
 		ws.ensure(d);
 		// The inserted vector may travel below `k` if it is shorter there too;
-		// either way the block front is no longer than before and the
-		// potential dropped.
+		// either way the block front is no longer than before. The total
+		// potential is not asserted: an insertion only shrinks the prefix
+		// volume at `k + 1`, and the prefix volumes inside the rest of the
+		// block can grow, so one insertion can raise it.
 		assert!(ws.r[k] <= old_rk * (1.0 + 1e-9), "{} vs {}", ws.r[k], old_rk);
-		assert!(potential_bits(&mut ws) < before);
 		assert!(verify(&inst, &Basis::new(ws.into_rows())).is_ok());
 	}
 
@@ -548,8 +548,12 @@ mod tests {
 		);
 		assert_eq!(report.termination, Termination::Done);
 		assert!(report.result.is_ok(), "{:?}", report.result);
+		// A single tour can give back a fraction of a bit (see
+		// `insert_lll_keeps_the_lattice_and_shortens_the_block_front`), so
+		// only the net improvement over the run is asserted.
 		let trace: Vec<f64> = report.steps.iter().filter_map(|s| s.approx_score_bits).collect();
-		assert!(trace.windows(2).all(|w| w[1] >= w[0] - 1e-6), "{trace:?}");
+		assert!(trace.len() >= 2, "{trace:?}");
+		assert!(trace.last().unwrap() > trace.first().unwrap(), "{trace:?}");
 	}
 
 	#[test]

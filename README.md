@@ -1,6 +1,6 @@
 # mldsa.fail challenge
 
-How much of the ML-DSA-44 key-recovery lattice can your algorithm reduce in a
+How much of the ML-DSA-44 public-matrix lattice can your algorithm reduce in a
 fixed time on fixed hardware?
 
 This repository holds the challenge: the instance generator and certified

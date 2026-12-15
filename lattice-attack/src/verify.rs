@@ -221,7 +221,7 @@ fn index_primes(instance: &Instance, basis: &Basis) -> [u64; INDEX_PRIMES] {
 }
 
 /// How far the `f64` profile's log-volume may stray from the instance's
-/// before the profile is deemed unreliable (at d = 2049 an unreliable one is
+/// before the profile is deemed unreliable (at d = 2048 an unreliable one is
 /// off by thousands of nats).
 const FAST_VOLUME_TOLERANCE: f64 = 1.0;
 

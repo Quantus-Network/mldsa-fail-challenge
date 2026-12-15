@@ -164,11 +164,11 @@ mod tests {
 	#[test]
 	fn block_size_inverts_root_hermite() {
 		for beta in [2.0, 3.5, 17.0, 40.0, 41.0, 75.0, 423.0, 900.0] {
-			let back = block_size_for(root_hermite_factor(beta), 2049.0).unwrap();
+			let back = block_size_for(root_hermite_factor(beta), 2048.0).unwrap();
 			assert!((back - beta).abs() < 1e-6, "{beta} -> {back}");
 		}
-		assert_eq!(block_size_for(1.03, 2049.0), None);
-		assert_eq!(block_size_for(1.0, 2049.0), Some(2049.0));
+		assert_eq!(block_size_for(1.03, 2048.0), None);
+		assert_eq!(block_size_for(1.0, 2048.0), Some(2048.0));
 	}
 
 	#[test]
@@ -189,7 +189,10 @@ mod tests {
 	#[test]
 	fn effective_block_size_round_trips_through_the_model() {
 		let inst = full();
-		for beta in [2.0, 10.0, 60.0, 200.0, 423.0] {
+		// Interior block sizes only: at exactly β = 2 the round trip lands
+		// within a few ulps of `LLL_ROOT_HERMITE` on either side. That
+		// boundary is tested directly in `block_size_inverts_root_hermite`.
+		for beta in [2.5, 10.0, 60.0, 200.0, 423.0] {
 			let k = 2.0 * root_hermite_factor(beta).ln();
 			let p = potential(&model_profile(&inst, k));
 			let back = effective_block_size(&inst, p).unwrap();

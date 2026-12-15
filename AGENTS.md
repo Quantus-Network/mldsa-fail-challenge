@@ -4,7 +4,7 @@
 
 This repository is the mldsa.fail challenge: contestants submit a lattice
 reduction algorithm as the `submission` crate, a fixed runner times it on a
-fresh ML-DSA-44 key-recovery lattice, and a certified verifier scores the
+fresh ML-DSA-44 public-matrix lattice, and a certified verifier scores the
 basis it leaves behind. `CHALLENGE.md` is the contract with contestants;
 keep it true when changing anything it describes.
 

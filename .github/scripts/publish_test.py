@@ -163,7 +163,7 @@ class Provenance(RecordsCase):
 		self.assertEqual(summary["snapshots"], 3)
 		self.assertEqual(summary["last_snapshot_secs"], 0.9)
 		self.assertEqual(summary["basis_digest"], DIGEST)
-		self.assertEqual(self.index()["schema"], 2)
+		self.assertEqual(self.index()["schema"], 3)
 
 
 def legacy(records, promotion):
@@ -195,16 +195,16 @@ class SchemaMigration(RecordsCase):
 		self.assertEqual(decision["record_id"], "2")
 		self.assertNotIn("100.0", decision["comment"])
 		index = self.index()
-		self.assertEqual(index["schema"], 2)
+		self.assertEqual(index["schema"], 3)
 		self.assertEqual(index["record"]["id"], "2")
-		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("2", 2), ("1", 1)])
+		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("2", 3), ("1", 1)])
 		self.assertEqual(index["runs"][1]["score_bits"], 100.0)
 
 		# Once migrated, the index is ranked as usual and keeps its marks.
 		decision = self.fold(3, 10, 0.5)
 		self.assertEqual(decision["record_id"], "2")
 		index = self.index()
-		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("3", 2), ("2", 2), ("1", 1)])
+		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("3", 3), ("2", 3), ("1", 1)])
 
 	def test_a_pending_legacy_promotion_is_dropped(self):
 		legacy(self.records, "pending")
@@ -213,7 +213,7 @@ class SchemaMigration(RecordsCase):
 		self.assertIsNone(decision["record_commit"])
 		self.assertIsNone(decision["record_id"])
 		index = self.index()
-		self.assertEqual(index["schema"], 2)
+		self.assertEqual(index["schema"], 3)
 		self.assertIsNone(index["record"])
 		self.assertIn(9, self.github.closed)
 
@@ -225,7 +225,7 @@ class SchemaMigration(RecordsCase):
 		self.assertIsNone(decision["record_commit"])
 		self.assertIn("already recorded", decision["comment"])
 		index = self.index()
-		self.assertEqual(index["schema"], 2)
+		self.assertEqual(index["schema"], 3)
 		self.assertIsNone(index["record"])
 		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("1", 1)])
 		self.assertEqual((self.records / "runs" / "1.json").read_bytes(), stored)
@@ -244,7 +244,7 @@ class SchemaMigration(RecordsCase):
 		publish.mark_promoted(self.records, "2")
 		index = self.index()
 		self.assertEqual(index["record"]["promotion"], "done")
-		self.assertEqual([(r["id"], r["schema"], r["promotion"]) for r in index["runs"]], [("2", 2, "done"), ("1", 1, "done")])
+		self.assertEqual([(r["id"], r["schema"], r["promotion"]) for r in index["runs"]], [("2", 3, "done"), ("1", 1, "done")])
 
 	def test_records_newer_than_this_script_are_refused(self):
 		newer = json.dumps({"schema": publish.SCHEMA + 1, "record": None, "runs": []})

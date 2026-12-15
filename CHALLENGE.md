@@ -1,24 +1,34 @@
 # The mldsa.fail challenge
 
-Reduce the ML-DSA-44 key-recovery lattice as far as you can in a fixed time
+Reduce the ML-DSA-44 public-matrix lattice as far as you can in a fixed time
 on fixed hardware. The code is the submission: every run is public, every
 winning algorithm lands on `main` for the next contestant to build on.
 
 ## The instance
 
-Each run gets a fresh instance of the full ML-DSA-44 key-recovery lattice,
-dimension `d = 2049` (`n = m = 1024`, `q = 8380417`), generated from a seed
-nobody can choose:
+Each run gets a fresh instance of the q-ary lattice of a full ML-DSA-44
+public matrix: `A` is the `1024 × 1024` integer expansion of `ExpandA(ρ)`
+and the lattice is
+
+```
+L = { (x, y) ∈ Z¹⁰²⁴ × Z¹⁰²⁴ : y ≡ x·Aᵀ (mod q) }
+```
+
+of dimension `d = 2048` (`n = m = 1024`, `q = 8380417`), generated from a
+seed nobody can choose:
 
 ```
 seed = SHAKE256("mldsa.fail/seed/v1" ‖ drand randomness ‖ submission commit)
 ```
 
 The drand beacon round is the latest one when the run starts; the submission
-commit is fixed before the beacon is read. Instances are Fiat–Shamir style,
-with no planted secret, so there is nothing to find other than a shorter
-basis. The lattice-estimator puts full key recovery at BKZ block size
-β ≈ 423; the question is how close an algorithm gets in the time it has.
+commit is fixed before the beacon is read. Instances carry no public key and
+no planted secret: the lattice is the one a key-recovery attack reduces,
+minus the public key's target row, so there is nothing to find other than a
+shorter basis. On a real key, with that target appended as one extra row,
+the lattice-estimator puts recovery at BKZ block size β ≈ 423; `β_eff` below
+is read on the same scale, and the question is how close an algorithm gets
+in the time it has.
 
 ## What is measured
 
@@ -137,3 +147,11 @@ Runs recorded under records schema 1 measured the budget differently: the
 clock started after the reducer was constructed and the basis was taken from
 the sandbox 15 s after the deadline. They are not comparable with runs
 recorded under schema 2 and are never the standing record.
+
+Runs recorded under records schema 2 reduced a lattice of dimension 2049
+that carried a target row `(0, t1·2¹³, 1)` with `t1` uniform in
+`[0, 1024)ᵐ`. Since `q = 1023·2¹³ + 1`, that made `(0, t1, −1023)` a short
+vector of every instance, worth about 10 000 bits to anyone who inserted
+it. Schema 3 runs reduce the homogeneous lattice described above
+(`d = 2048`), so schema 2 scores are not comparable with them and are never
+the standing record.
