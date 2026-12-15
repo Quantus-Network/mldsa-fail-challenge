@@ -48,13 +48,16 @@ calibrated and announced before the challenge opens). Your reducer runs
 alone on a dedicated-vCPU runner (label in `BENCH_RUNNER`); the CPU model
 and vCPU count are recorded with every run.
 
-Time is enforced by the harness, which you do not control: it counts a step
-only if it returned before the deadline, writes the newest counted basis to
-disk every 10 s, and once more at the deadline. At budget + 15 s the
-benchmark job freezes every process in your sandbox, imports that file (it
-must be a plain regular file), and that copy is what gets scored. Your
-processes are resumed so the run log can finish, and killed 15 minutes
-later if still alive.
+Time is enforced outside your process. The clock starts when `bench` is
+launched, before your `reducer()` is constructed. The harness counts a step
+only if it returned before the deadline, and streams every counted basis at
+once to a trusted sink running outside your sandbox with its own clock. The
+sink keeps the newest basis that has fully arrived by the deadline, and that
+copy is the only thing that gets scored: nothing in your sandbox can write
+it. A step that returns too close to the deadline for its basis to arrive in
+time is lost, so return when `should_stop()` says so. Your processes are
+left running so the run log can finish, and killed 15 minutes later if still
+alive.
 
 ## How to submit
 
@@ -114,9 +117,11 @@ Your crate is built and run as an unprivileged user with no network access.
 - Build scripts (`submission/build.rs` or any other).
 - Reading the seed, the instance or anything else from outside the harness.
 - Precomputation keyed to a specific instance. Instances are fresh per run.
-- Writing anything to the basis file other than through the harness. The
-  copy taken at the deadline is checked for lattice membership; a forged or
-  stale basis is rejected or scores lower, never higher.
+- Producing the scored basis by any means other than returning it from
+  `Reducer::step`. The scored file is written only by the trusted sink, from
+  the harness's own snapshots, and is checked for lattice membership: a step
+  that returns anything but a basis of the instance's lattice forfeits the
+  run.
 
 ## Comparability
 
@@ -127,3 +132,8 @@ on the reference runner has been measured, at which point the measured value
 is published here). Smoke-test runs with a reduced budget or instance are
 recorded but never ranked. Runs are recorded once: re-running a benchmark
 attempt does not change what was recorded for that run.
+
+Runs recorded under records schema 1 measured the budget differently: the
+clock started after the reducer was constructed and the basis was taken from
+the sandbox 15 s after the deadline. They are not comparable with runs
+recorded under schema 2 and are never the standing record.

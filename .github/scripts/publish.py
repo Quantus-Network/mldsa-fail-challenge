@@ -24,10 +24,14 @@ Runs are immutable: folding a run id that is already recorded reuses the
 stored run (the artifact of a re-run attempt is not consulted) and only
 recomputes the decision.
 
-Only `meta.json` and `score.json` are trusted. `report.json`, `SUBMISSION.toml`
-and the pull request title and author come from the contestant and are
-display-only: each field is kept only if it has the expected type and size,
-and anything else is dropped, never fatal. Everything written is strict JSON.
+Only `meta.json`, `sink.json` and `score.json` are trusted. `sink.json` is
+written by the trusted sink that owns the scored file; a run is `accepted`
+only if the verifier scored exactly the bytes the sink wrote (their digests
+agree), and otherwise it is recorded as `failed`. `report.json`,
+`SUBMISSION.toml` and the pull request title and author come from the
+contestant and are display-only: each field is kept only if it has the
+expected type and size, and anything else is dropped, never fatal.
+Everything written is strict JSON.
 """
 
 import json
@@ -38,15 +42,17 @@ import sys
 import tomllib
 from pathlib import Path
 
-SCHEMA = 1
+SCHEMA = 2
 MAX_TEXT = 2000
 SUMMARY_FIELDS = [
 	"id", "commit", "pr", "author", "title", "name", "model", "harness", "note",
 	"started", "finished", "budget_secs", "runner", "drand", "seed", "instance",
 	"status", "rejection", "score_bits", "effective_block_size", "effective_root_hermite",
-	"first_norm", "first_over_gh", "slope", "self_reported", "bench_exit", "smoke",
+	"first_norm", "first_over_gh", "slope", "self_reported", "bench_exit",
+	"snapshots", "last_snapshot_secs", "basis_digest", "smoke",
 	"promoted", "promotion", "run_url",
 ]
+SINK_FIELDS = ["snapshots", "last_snapshot_secs", "basis_digest"]
 META_FIELDS = ["commit", "pr", "started", "finished", "budget_secs", "runner", "drand", "seed", "bench_exit", "smoke", "run_url"]
 
 
@@ -89,7 +95,12 @@ def load_untrusted(path, parse):
 
 def load_run(artifact, pr):
 	meta = load_json(artifact / "meta.json")
+	sink = load_json(artifact / "sink.json", {})
 	score = load_json(artifact / "score.json", {})
+	status = score.get("status", "failed")
+	if status == "accepted" and not (sink.get("basis_digest") and sink["basis_digest"] == score.get("basis_digest")):
+		print("the verifier did not score the file the sink wrote: recording the run as failed", file=sys.stderr)
+		status, score = "failed", {}
 	report = load_untrusted(artifact / "report.json", json.loads)
 	submission = load_untrusted(artifact / "SUBMISSION.toml", tomllib.loads)
 	self_reported = {
@@ -105,8 +116,9 @@ def load_run(artifact, pr):
 		"author": text(author.get("login")),
 		"title": text(pr.get("title")),
 		**{k: text(submission.get(k)) for k in ["name", "model", "harness", "note"]},
-		"status": score.get("status", "failed"),
-		**{k: v for k, v in score.items() if k not in ("status", "basis_bytes")},
+		"status": status,
+		**{k: v for k, v in score.items() if k not in ("status", "basis_bytes", "basis_digest")},
+		**{k: sink.get(k) for k in SINK_FIELDS},
 		"self_reported": self_reported if any(v is not None for v in self_reported.values()) else None,
 		"promoted": False,
 		"promotion": None,
@@ -118,14 +130,14 @@ def summary(run):
 
 
 def beats(run, record, margin):
-	if run["status"] != "accepted" or run["smoke"]:
+	if run["status"] != "accepted" or run["smoke"] or run["bench_exit"] != 0:
 		return False
 	return record is None or run["score_bits"] > record["score_bits"] + margin
 
 
 def comment(run, record_before, new_record):
 	if run["status"] == "failed":
-		return f"The benchmark run [failed]({run['run_url']}) before producing a basis; see the job log."
+		return f"The benchmark run [failed]({run['run_url']}); see the job log."
 	if run["status"] == "rejected":
 		return f"The basis left by this submission was **rejected** by the verifier: {run['rejection']}.\n\n[Run log]({run['run_url']})."
 
