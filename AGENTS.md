@@ -33,7 +33,8 @@ keep it true when changing anything it describes.
   `contestant` user, with no network. Nothing else builds it: `bench` links
   `submission` only under its `submission` feature, which only
   `benchmark.yml` enables. Never enable that feature, or pass
-  `--all-features`, anywhere else (scripts, CI, editor settings), and keep
+  `--all-features`, anywhere else: scripts, CI, or editor settings (leave
+  rust-analyzer's `cargo.features` at its default, never `"all"`). Keep
   the `submission/Cargo.toml` freeze in `intake` and `benchmark`, which is
   what stops a submission running code at build time. Anything that scores
   or publishes must be reachable without linking `submission` and must not
@@ -53,6 +54,10 @@ keep it true when changing anything it describes.
   pull request content; copying files is the limit. `publish` is not a
   separate `workflow_run` workflow because GitHub suppresses `workflow_run`
   for runs dispatched with `GITHUB_TOKEN`.
+- Workflow hygiene: pin every action to a commit SHA with its version in a
+  comment, pin tools installed in CI to a version, use
+  `persist-credentials: false` on any checkout that does not push, and cache
+  no build output (`target/`) in CI.
 - Keep the verifier exact. `f64` is fine for `β_eff` and reporting, not for
   acceptance.
 - Any change to the instance, the scoring, the budget or the seed derivation
