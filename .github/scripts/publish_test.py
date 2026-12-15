@@ -42,7 +42,7 @@ DIGEST = "ab" * 32
 
 def artifact(root, run_id, pull_request, score, bench_exit=0, sink_digest=DIGEST, sink=True):
 	art = root / f"artifact-{run_id}"
-	art.mkdir()
+	art.mkdir(exist_ok=True)
 	(art / "meta.json").write_text(json.dumps({
 		"run_id": run_id,
 		"commit": f"{run_id:040x}",
@@ -164,6 +164,95 @@ class Provenance(RecordsCase):
 		self.assertEqual(summary["last_snapshot_secs"], 0.9)
 		self.assertEqual(summary["basis_digest"], DIGEST)
 		self.assertEqual(self.index()["schema"], 2)
+
+
+def legacy(records, promotion):
+	"""A records directory as schema 1 left it: one accepted 100-bit run holding the record."""
+	run = {
+		"id": "1",
+		"commit": "1" * 40,
+		"pr": 4,
+		"status": "accepted",
+		"score_bits": 100.0,
+		"bench_exit": 0,
+		"smoke": False,
+		"promoted": True,
+		"promotion": promotion,
+		"run_url": "http://example",
+	}
+	(records / "runs").mkdir()
+	(records / "runs" / "1.json").write_text(json.dumps({"schema": 1, **run}))
+	(records / "index.json").write_text(json.dumps({"schema": 1, "record": run, "runs": [run]}))
+
+
+class SchemaMigration(RecordsCase):
+	"""Runs recorded under an older schema stay listed but are never the standing record."""
+
+	def test_a_run_does_not_have_to_beat_a_legacy_record(self):
+		legacy(self.records, "done")
+		decision = self.fold(2, 9, 1.0)
+		self.assertTrue(decision["promote"])
+		self.assertEqual(decision["record_id"], "2")
+		self.assertNotIn("100.0", decision["comment"])
+		index = self.index()
+		self.assertEqual(index["schema"], 2)
+		self.assertEqual(index["record"]["id"], "2")
+		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("2", 2), ("1", 1)])
+		self.assertEqual(index["runs"][1]["score_bits"], 100.0)
+
+		# Once migrated, the index is ranked as usual and keeps its marks.
+		decision = self.fold(3, 10, 0.5)
+		self.assertEqual(decision["record_id"], "2")
+		index = self.index()
+		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("3", 2), ("2", 2), ("1", 1)])
+
+	def test_a_pending_legacy_promotion_is_dropped(self):
+		legacy(self.records, "pending")
+		decision = self.fold(2, 9, 1.0, bench_exit=1)
+		self.assertFalse(decision["promote"])
+		self.assertIsNone(decision["record_commit"])
+		self.assertIsNone(decision["record_id"])
+		index = self.index()
+		self.assertEqual(index["schema"], 2)
+		self.assertIsNone(index["record"])
+		self.assertIn(9, self.github.closed)
+
+	def test_a_retry_of_a_stored_legacy_run_migrates_the_index(self):
+		legacy(self.records, "pending")
+		stored = (self.records / "runs" / "1.json").read_bytes()
+		decision = self.fold(1, 4, 50.0)
+		self.assertFalse(decision["promote"])
+		self.assertIsNone(decision["record_commit"])
+		self.assertIn("already recorded", decision["comment"])
+		index = self.index()
+		self.assertEqual(index["schema"], 2)
+		self.assertIsNone(index["record"])
+		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("1", 1)])
+		self.assertEqual((self.records / "runs" / "1.json").read_bytes(), stored)
+
+	def test_a_retry_of_a_pending_current_record_still_promotes(self):
+		self.fold(101, 8, 100.0)
+		before = (self.records / "index.json").read_bytes()
+		decision = self.fold(101, 8, 100.0)
+		self.assertTrue(decision["promote"])
+		self.assertEqual(decision["record_id"], "101")
+		self.assertEqual((self.records / "index.json").read_bytes(), before)
+
+	def test_marking_a_promotion_reads_a_migrated_index(self):
+		legacy(self.records, "done")
+		self.fold(2, 9, 1.0)
+		publish.mark_promoted(self.records, "2")
+		index = self.index()
+		self.assertEqual(index["record"]["promotion"], "done")
+		self.assertEqual([(r["id"], r["schema"], r["promotion"]) for r in index["runs"]], [("2", 2, "done"), ("1", 1, "done")])
+
+	def test_records_newer_than_this_script_are_refused(self):
+		newer = json.dumps({"schema": publish.SCHEMA + 1, "record": None, "runs": []})
+		(self.records / "index.json").write_text(newer)
+		with self.assertRaises(RuntimeError):
+			self.fold(2, 9, 1.0)
+		self.assertEqual((self.records / "index.json").read_text(), newer)
+		self.assertFalse((self.records / "runs").exists())
 
 
 if __name__ == "__main__":

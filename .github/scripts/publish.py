@@ -24,6 +24,12 @@ Runs are immutable: folding a run id that is already recorded reuses the
 stored run (the artifact of a re-run attempt is not consulted) and only
 recomputes the decision.
 
+Runs recorded under an older records schema are not comparable with current
+ones. An index left by an older schema is migrated whenever it is read: its
+runs stay listed, each marked with the schema it was recorded under, and its
+record is dropped, so it neither stands against a current run nor is promoted
+if its promotion was still pending. Every summary carries its `schema`.
+
 Only `meta.json`, `sink.json` and `score.json` are trusted. `sink.json` is
 written by the trusted sink that owns the scored file; a run is `accepted`
 only if the verifier scored exactly the bytes the sink wrote (their digests
@@ -45,7 +51,7 @@ from pathlib import Path
 SCHEMA = 2
 MAX_TEXT = 2000
 SUMMARY_FIELDS = [
-	"id", "commit", "pr", "author", "title", "name", "model", "harness", "note",
+	"schema", "id", "commit", "pr", "author", "title", "name", "model", "harness", "note",
 	"started", "finished", "budget_secs", "runner", "drand", "seed", "instance",
 	"status", "rejection", "score_bits", "effective_block_size", "effective_root_hermite",
 	"first_norm", "first_over_gh", "slope", "self_reported", "bench_exit",
@@ -226,15 +232,27 @@ def write_records(records, index, run=None):
 	(records / "index.json").write_text(json.dumps(index, indent=1, allow_nan=False) + "\n")
 
 
+def load_index(records):
+	"""The index, brought to the current schema: see the module docstring."""
+	index = load_json(records / "index.json", {"schema": SCHEMA, "record": None, "runs": []})
+	schema = index["schema"]
+	if type(schema) is not int or not 1 <= schema <= SCHEMA:
+		raise RuntimeError(f"records schema {schema!r} is not one this script reads; it writes schema {SCHEMA}")
+	if schema == SCHEMA:
+		return index
+	return {"schema": SCHEMA, "record": None, "runs": [{"schema": schema, **run} for run in index["runs"]]}
+
+
 def fold(artifact, records, pr_path, margin):
 	pr = load_json(pr_path, {})
-	index = load_json(records / "index.json", {"schema": SCHEMA, "record": None, "runs": []})
+	index = load_index(records)
 	run_id = str(load_json(artifact / "meta.json")["run_id"])
 	stored = load_json(records / "runs" / f"{run_id}.json")
 	record_before = index["record"]
 
 	if stored is not None:
 		run, new_record = stored, False
+		write_records(records, index)
 	else:
 		run = load_run(artifact, pr)
 		new_record = beats(run, record_before, margin)
@@ -253,7 +271,7 @@ def fold(artifact, records, pr_path, margin):
 		"record_commit": record["commit"] if pending else None,
 		"record_id": record["id"] if pending else None,
 		"comment": comment(run, record_before, new_record) if stored is None
-			else f"Run {run_id} was already recorded; this publication changed nothing.",
+			else f"Run {run_id} was already recorded; this publication did not change it.",
 	}
 	push_records(records, f"Run {os.environ.get('RUN_ID', run_id)}: PR #{run.get('pr')}, {run['status']}")
 	print(json.dumps(decision))
@@ -264,7 +282,7 @@ def fold(artifact, records, pr_path, margin):
 
 
 def mark_promoted(records, run_id):
-	index = load_json(records / "index.json")
+	index = load_index(records)
 	run_path = records / "runs" / f"{run_id}.json"
 	run = load_json(run_path)
 	run["promotion"] = "done"
