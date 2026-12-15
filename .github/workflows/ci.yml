@@ -27,7 +27,8 @@ jobs:
       - run: cargo install taplo-cli --locked
       - run: taplo format --check
       - run: cargo +nightly-2026-08-31 fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # No --all-features: it would enable bench/submission and build contestant code.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: Test

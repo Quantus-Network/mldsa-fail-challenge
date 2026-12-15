@@ -93,7 +93,8 @@ jobs:
 
       # One commit on top of main touching only submission/, holding only
       # regular files: no symlinks or submodules that could point the build or
-      # the metadata copy at something outside the submission.
+      # the metadata copy at something outside the submission. Its
+      # submission/Cargo.toml must be main's, which forbids build scripts.
       - name: Check this is a submission commit
         run: |
           git fetch --no-tags origin main
@@ -102,6 +103,8 @@ jobs:
           git merge-base --is-ancestor "$parent" origin/main
           test -z "$(git diff --name-only "$parent" HEAD | grep -v '^submission/' || true)"
           test -z "$(git ls-tree -r HEAD submission | awk '$1 != "100644" && $1 != "100755"')"
+          # main's copy sets `build = false`: nothing runs at build time.
+          git diff --quiet origin/main HEAD -- submission/Cargo.toml
 
       - name: Install toolchain
         run: |
@@ -142,7 +145,7 @@ jobs:
           cd "$WORK/src"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          $SANDBOX cargo build --release --locked --offline -p bench 2>&1 | tail -n 40
+          $SANDBOX cargo build --release --locked --offline -p bench --features submission 2>&1 | tail -n 40
           echo "::$guard::"
           test -x "$WORK/src/target/release/bench"
           # Nothing a build script started survives into the run.
@@ -382,6 +385,7 @@ jobs:
           test "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2
           git merge-base --is-ancestor "$COMMIT^" origin/main
           test -z "$(git diff --name-only "$COMMIT^" "$COMMIT" | grep -v '^submission/' || true)"
+          git diff --quiet origin/main "$COMMIT" -- submission/Cargo.toml
           git checkout -q main && git reset -q --hard origin/main
           git rm -r -q submission
           git checkout "$COMMIT" -- submission

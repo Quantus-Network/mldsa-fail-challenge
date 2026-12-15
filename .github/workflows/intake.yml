@@ -52,6 +52,21 @@ jobs:
             exit 1
           fi
 
+      # main's submission/Cargo.toml sets `build = false`; keeping it byte for
+      # byte means nothing in a submission runs at build time.
+      - name: Reject build configuration changes
+        run: |
+          problems=""
+          git diff --quiet main pr-head -- submission/Cargo.toml || problems="submission/Cargo.toml differs from main"
+          if git cat-file -e pr-head:submission/build.rs 2>/dev/null; then
+            problems="$problems${problems:+; }submission/build.rs exists"
+          fi
+          if [ -n "$problems" ]; then
+            printf 'This pull request changes the build configuration (%s).\n\n`submission/Cargo.toml` must be identical to the one on `main` (merge `main` into your branch if it is behind), and build scripts are not allowed. See CHALLENGE.md.\n' "$problems" > reason.md
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reason.md
+            exit 1
+          fi
+
       - name: Build the submission commit
         id: commit
         run: |

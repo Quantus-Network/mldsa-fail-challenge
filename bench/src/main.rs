@@ -43,6 +43,7 @@ fn main() -> ExitCode {
 }
 
 fn bench(flags: &Flags) -> Result<ExitCode, String> {
+	let reducer = reducer()?;
 	let instance = flags.instance()?;
 	let secs: f64 = flags.number("secs")?.ok_or("--secs is required")?;
 	let basis_path = PathBuf::from(flags.required("basis")?);
@@ -68,7 +69,7 @@ fn bench(flags: &Flags) -> Result<ExitCode, String> {
 		observers.push(events);
 	}
 
-	let report = run(&instance, submission::reducer(), &budget, &mut observers);
+	let report = run(&instance, reducer, &budget, &mut observers);
 
 	if let Some(events) = events {
 		events.finish().map_err(|e| format!("--events: {e}"))?;
@@ -78,6 +79,37 @@ fn bench(flags: &Flags) -> Result<ExitCode, String> {
 	}
 	snapshots.status.map_err(|e| format!("{}: {e}", snapshots.path.display()))?;
 	Ok(if report.result.is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// The contestant's reducer. Only the sandboxed build in benchmark.yml enables
+/// the `submission` feature; any other build of `bench` refuses to run.
+#[cfg(feature = "submission")]
+fn reducer() -> Result<impl qp_rusty_crystals_lattice_attack::Reducer, String> {
+	Ok(submission::reducer())
+}
+
+#[cfg(not(feature = "submission"))]
+fn reducer() -> Result<no_submission::NoSubmission, String> {
+	Err("bench was built without the `submission` feature, so it has no reducer to run".into())
+}
+
+#[cfg(not(feature = "submission"))]
+mod no_submission {
+	use qp_rusty_crystals_lattice_attack::{Basis, Reducer, Step, StepContext};
+
+	/// Uninhabited: stands in for the reducer type so that `bench` still
+	/// compiles, and is linted, without linking the submission.
+	pub enum NoSubmission {}
+
+	impl Reducer for NoSubmission {
+		fn name(&self) -> String {
+			match *self {}
+		}
+
+		fn step(&mut self, _: &mut Basis, _: &StepContext) -> Step {
+			match *self {}
+		}
+	}
 }
 
 /// Writes the newest basis, throttled to `min_interval` except for the first

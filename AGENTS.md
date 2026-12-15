@@ -14,9 +14,12 @@ keep it true when changing anything it describes.
   certified verifier, `β_eff`, the binary basis format. Trusted.
 - `runner/` – trusted binary: `seed` and `verify`. Also a small library of
   CLI helpers used by `bench`. Must never depend on `submission`.
-- `bench/` – the only binary that links `submission`; runs it under the
-  harness and writes the basis snapshots the workflow scores.
+- `bench/` – the only binary that links `submission`, and only under its
+  `submission` feature; runs it under the harness and writes the basis
+  snapshots the workflow scores.
 - `submission/` – the contestant's crate. `main` always holds the record.
+  Not a workspace member. Its `Cargo.toml` sets `build = false` and every
+  submission must keep it identical to `main`'s.
 - `.github/workflows/` – `intake` (PR label → submission commit → dispatch),
   `benchmark` (job `bench`: sandboxed run → trusted verify → artifact; job
   `publish`: records branch, promotion to `main`, PR comment, site dispatch).
@@ -27,9 +30,14 @@ keep it true when changing anything it describes.
 ## Working rules
 
 - Trust boundary first. Contestant code runs only in `bench`, as the
-  `contestant` user, with no network. Anything that scores or publishes
-  must be reachable without linking `submission` and must not trust
-  `report.json`, `events.jsonl` or the process exit code.
+  `contestant` user, with no network. Nothing else builds it: `bench` links
+  `submission` only under its `submission` feature, which only
+  `benchmark.yml` enables. Never enable that feature, or pass
+  `--all-features`, anywhere else (scripts, CI, editor settings), and keep
+  the `submission/Cargo.toml` freeze in `intake` and `benchmark`, which is
+  what stops a submission running code at build time. Anything that scores
+  or publishes must be reachable without linking `submission` and must not
+  trust `report.json`, `events.jsonl` or the process exit code.
 - Scores come from `runner verify` on the basis copied out at the deadline.
   Do not add any other path from a run to a number on the board.
 - Every contestant-controlled input crosses the boundary through one guarded
