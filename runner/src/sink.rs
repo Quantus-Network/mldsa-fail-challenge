@@ -9,10 +9,14 @@
 //! parses as a basis of the right dimension; the newest counted snapshot is
 //! what gets scored. Whatever the sandbox does after the deadline cannot
 //! reach the scored file, because the sink stops looking.
+//!
+//! The stream is contestant-controlled, so the sink never holds more of it
+//! than it is working on: one frame being read, one being checked and the
+//! newest accepted one. A writer faster than that waits on the pipe.
 
 use std::{
 	io::{self, Read},
-	sync::mpsc::{self, Receiver, RecvTimeoutError},
+	sync::mpsc::{self, RecvTimeoutError},
 	thread::{self, JoinHandle},
 	time::{Duration, Instant},
 };
@@ -158,87 +162,96 @@ impl Sink {
 }
 
 enum Event {
-	Header(Instant),
-	Snapshot(Instant, Vec<u8>),
+	Header,
+	Snapshot(Vec<u8>),
 	Eof,
 	Protocol(String),
 }
 
 /// What is left of a stream once collection has stopped. The reader keeps
-/// consuming it so the writer is never left blocked on a full pipe;
-/// [`Self::finish`] waits for the stream to end.
+/// consuming it, holding none of it, so the writer is never left blocked on
+/// a full pipe; [`Self::finish`] waits for the stream to end.
 pub struct Drain {
-	events: Receiver<Event>,
 	reader: JoinHandle<()>,
 }
 
 impl Drain {
 	pub fn finish(self) {
-		drop(self.events);
 		let _ = self.reader.join();
 	}
 }
 
 /// Reads `input` until the deadline, the end of the stream or a framing
 /// error, whichever comes first. The input is read on its own thread, which
-/// stamps each frame with the instant its last byte arrived.
+/// stamps each event with the instant its last byte arrived.
+///
+/// The reader hands each event to the collector and reads no further until
+/// it has been taken, so nothing queues up behind a collector that is busy
+/// checking a basis. When the deadline passes, at most the one frame the
+/// reader was already holding is still considered; the first event stamped
+/// after the deadline ends collection.
 pub fn collect(
 	input: impl Read + Send + 'static,
 	launched: Instant,
 	options: Options,
 ) -> (Outcome, Drain) {
-	let (tx, rx) = mpsc::channel();
+	let (tx, rx) = mpsc::sync_channel(0);
 	let max_len = max_frame_len(options.dim);
 	let reader = thread::spawn(move || {
 		let mut input = input;
-		// Sends fail once collection has stopped; reading continues so that
-		// the writer sees a drained pipe rather than a stalled one.
-		match read_header(&mut input) {
-			Ok(true) => {
-				let _ = tx.send(Event::Header(Instant::now()));
-			},
+		// The stamp is taken before the hand-off, which may wait for the
+		// collector. A send fails once collection has stopped.
+		let hand_over = |event| tx.send((Instant::now(), event)).is_ok();
+		let mut more = match read_header(&mut input) {
+			Ok(true) => hand_over(Event::Header),
 			Ok(false) => {
-				let _ = tx.send(Event::Eof);
-				return;
+				hand_over(Event::Eof);
+				false
 			},
 			Err(e) => {
-				let _ = tx.send(Event::Protocol(format!("header: {e}")));
-				let _ = io::copy(&mut input, &mut io::sink());
-				return;
+				hand_over(Event::Protocol(format!("header: {e}")));
+				false
 			},
-		}
-		loop {
-			match read_snapshot(&mut input, max_len) {
-				Ok(Some(bytes)) => {
-					let _ = tx.send(Event::Snapshot(Instant::now(), bytes));
-				},
+		};
+		while more {
+			more = match read_snapshot(&mut input, max_len) {
+				Ok(Some(bytes)) => hand_over(Event::Snapshot(bytes)),
 				Ok(None) => {
-					let _ = tx.send(Event::Eof);
-					return;
+					hand_over(Event::Eof);
+					false
 				},
 				Err(e) => {
-					let _ = tx.send(Event::Protocol(e.to_string()));
-					let _ = io::copy(&mut input, &mut io::sink());
-					return;
+					hand_over(Event::Protocol(e.to_string()));
+					false
 				},
-			}
+			};
 		}
+		// Nothing more is read as a frame; the rest is discarded as it
+		// comes, so that the writer sees a drained pipe, not a stalled one.
+		let _ = io::copy(&mut input, &mut io::sink());
 	});
 
 	let mut sink = Sink::new(launched, options);
 	let ended = loop {
 		let wait = sink.deadline().saturating_duration_since(Instant::now());
-		match rx.recv_timeout(wait) {
-			Ok(Event::Header(at)) => sink.header(at),
-			Ok(Event::Snapshot(at, bytes)) => {
-				sink.snapshot(at, bytes);
-			},
-			Ok(Event::Eof) => break Ended::Eof,
-			Ok(Event::Protocol(e)) => break Ended::Protocol(e),
+		let (at, event) = match rx.recv_timeout(wait) {
+			Ok(stamped) => stamped,
 			Err(RecvTimeoutError::Timeout) => break Ended::Deadline,
 			Err(RecvTimeoutError::Disconnected) =>
 				break Ended::Protocol("the reader stopped without ending the stream".into()),
+		};
+		match event {
+			Event::Header => sink.header(at),
+			Event::Snapshot(bytes) =>
+				if sink.snapshot(at, bytes) == Verdict::Late {
+					break Ended::Deadline;
+				},
+			_ if at > sink.deadline() => break Ended::Deadline,
+			Event::Eof => break Ended::Eof,
+			Event::Protocol(e) => break Ended::Protocol(e),
 		}
 	};
-	(sink.outcome(ended), Drain { events: rx, reader })
+	// From here the reader's hand-offs fail and it only discards.
+	drop(rx);
+	(sink.outcome(ended), Drain { reader })
 }

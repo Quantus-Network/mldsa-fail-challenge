@@ -222,3 +222,34 @@ fn an_empty_stream_ends_at_eof_with_nothing() {
 	assert_eq!(outcome.basis, None);
 	drain.finish();
 }
+
+#[test]
+fn a_backlog_of_snapshots_cannot_hold_collection_past_the_deadline() {
+	// Far more valid frames than can be checked within the budget, all on
+	// the wire before the clock starts, on a stream that stays open.
+	let dim = 512;
+	let rows = (0..dim).map(|i| (0..dim).map(|j| i64::from(i == j)).collect()).collect();
+	let big = Basis::new(rows);
+	let frame = snapshot_frame(&big);
+	let (tx, input) = feed();
+	tx.send(header_frame()).unwrap();
+	for _ in 0..300 {
+		tx.send(frame.clone()).unwrap();
+	}
+
+	let budget = Duration::from_millis(100);
+	let t = Instant::now();
+	let (outcome, drain) = collect(
+		input,
+		Instant::now(),
+		Options { budget, dim, start_within: Duration::from_millis(50) },
+	);
+	let took = t.elapsed();
+	assert_eq!(outcome.ended, Ended::Deadline);
+	assert!(took >= budget && took < Duration::from_secs(1), "{took:?}");
+	assert_eq!(outcome.basis, Some(binary(&big)));
+	assert!(outcome.last_snapshot_secs.unwrap() <= budget.as_secs_f64());
+
+	drop(tx);
+	drain.finish();
+}
