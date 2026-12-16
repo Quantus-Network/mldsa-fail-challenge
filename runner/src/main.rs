@@ -3,37 +3,48 @@
 //!
 //! ```text
 //! runner seed   --randomness HEX --commit HEX
+//! runner sink   --seed HEX --secs S --basis OUT --meta OUT.json [--n N --m M]
 //! runner verify --seed HEX --basis FILE --score OUT [--n N --m M]
 //! ```
 //!
 //! `seed` is the pure function the workflow uses to mix a public randomness
-//! beacon with the submission's commit. `verify` regenerates the instance
-//! from the seed and scores the basis file `bench` left behind.
+//! beacon with the submission's commit. `sink` reads the snapshot stream
+//! `bench` writes on its standard output and keeps the newest basis that
+//! arrived by its own deadline: it is the only writer of the scored file.
+//! `verify` regenerates the instance from the seed and scores that file.
 
 use std::{
 	fs::{self, File},
-	io::BufReader,
+	io::{self, Write},
 	path::Path,
 	process::ExitCode,
+	time::{Duration, Instant},
 };
 
 use qp_rusty_crystals_dilithium::fips202::{
 	shake256_absorb, shake256_finalize, shake256_squeeze, Shake256State,
 };
 use qp_rusty_crystals_lattice_attack::{verify::verify, Basis};
-use runner::{write_json, Flags};
+use runner::{
+	digest,
+	sink::{collect, Ended, Options, START_WITHIN},
+	write_json, Flags,
+};
 
 const SEED_DOMAIN: &[u8] = b"mldsa.fail/seed/v1";
 
 const USAGE: &str = "usage:
   runner seed   --randomness HEX --commit HEX
+  runner sink   --seed HEX --secs S --basis OUT --meta OUT.json [--n N --m M]
   runner verify --seed HEX --basis FILE --score OUT [--n N --m M]";
 
 fn main() -> ExitCode {
+	let launched = Instant::now();
 	let mut args = std::env::args().skip(1);
 	let command = args.next().unwrap_or_default();
 	let result = Flags::parse(args, USAGE).and_then(|flags| match command.as_str() {
 		"seed" => seed(&flags),
+		"sink" => sink(&flags, launched),
 		"verify" => verify_file(&flags),
 		_ => Err(USAGE.to_string()),
 	});
@@ -63,19 +74,80 @@ fn seed(flags: &Flags) -> Result<ExitCode, String> {
 	Ok(ExitCode::SUCCESS)
 }
 
+/// Collects snapshots from standard input until the deadline, writes the
+/// newest accepted one to `--basis` and what happened to `--meta`, then
+/// drains the rest of the stream. Exits 1 if no snapshot was accepted.
+fn sink(flags: &Flags, launched: Instant) -> Result<ExitCode, String> {
+	let instance = flags.instance()?;
+	let secs: f64 = flags.number("secs")?.ok_or("--secs is required")?;
+	let budget = Duration::try_from_secs_f64(secs).map_err(|e| format!("--secs: {e}"))?;
+	let basis_path = Path::new(flags.required("basis")?);
+	let meta_path = Path::new(flags.required("meta")?);
+
+	let options = Options { budget, dim: instance.dim(), start_within: START_WITHIN };
+	let (outcome, drain) = collect(io::stdin(), launched, options);
+
+	if let Some(bytes) = &outcome.basis {
+		write_atomically(basis_path, bytes)?;
+	}
+	let error = match &outcome.ended {
+		Ended::Protocol(e) => Some(e.as_str()),
+		_ => None,
+	};
+	let meta = serde_json::json!({
+		"budget_secs": secs,
+		"start_secs": outcome.start_secs,
+		"snapshots": outcome.snapshots,
+		"rejected": outcome.rejected,
+		"last_snapshot_secs": outcome.last_snapshot_secs,
+		"basis_digest": outcome.basis.as_deref().map(digest),
+		"basis_bytes": outcome.basis.as_ref().map(Vec::len),
+		"ended": outcome.ended.label(),
+		"error": error,
+	});
+	write_json(meta_path, &meta)?;
+	println!(
+		"sink: {} snapshots accepted, {} rejected, stream {}{}",
+		outcome.snapshots,
+		outcome.rejected,
+		outcome.ended.label(),
+		error.map(|e| format!(" ({e})")).unwrap_or_default()
+	);
+	drain.finish();
+
+	Ok(if outcome.basis.is_some() {
+		ExitCode::SUCCESS
+	} else {
+		eprintln!("sink: no snapshot accepted, nothing written to {}", basis_path.display());
+		ExitCode::from(1)
+	})
+}
+
+/// Writes through `PATH.tmp` and a rename, so the path never holds a
+/// partial file.
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+	let mut tmp = path.as_os_str().to_owned();
+	tmp.push(".tmp");
+	let tmp = Path::new(&tmp);
+	let describe = |e: io::Error| format!("{}: {e}", path.display());
+	let mut file = File::create(tmp).map_err(describe)?;
+	file.write_all(bytes).and_then(|()| file.sync_all()).map_err(describe)?;
+	fs::rename(tmp, path).map_err(describe)
+}
+
 fn verify_file(flags: &Flags) -> Result<ExitCode, String> {
 	let instance = flags.instance()?;
 	let basis_path = flags.required("basis")?;
 	let score_path = Path::new(flags.required("score")?);
-	let bytes = fs::metadata(basis_path).map_err(|e| format!("{basis_path}: {e}"))?.len();
-	let basis = File::open(basis_path)
-		.and_then(|f| Basis::read_binary(BufReader::new(f), instance.dim()))
+	let bytes = fs::read(basis_path).map_err(|e| format!("{basis_path}: {e}"))?;
+	let basis = Basis::read_binary(bytes.as_slice(), instance.dim())
 		.map_err(|e| format!("{basis_path}: {e}"))?;
 
 	let outcome = verify(&instance, &basis);
 	let mut score = serde_json::Map::new();
 	score.insert("instance".into(), serde_json::to_value(instance.descriptor()).unwrap());
-	score.insert("basis_bytes".into(), bytes.into());
+	score.insert("basis_bytes".into(), bytes.len().into());
+	score.insert("basis_digest".into(), digest(&bytes).into());
 	match &outcome {
 		Ok(s) => {
 			score.insert("status".into(), "accepted".into());

@@ -1,5 +1,9 @@
 //! Command-line plumbing shared by the trusted `runner` binary and the
-//! submission-linked `bench` binary. Nothing here depends on contestant code.
+//! submission-linked `bench` binary, the snapshot stream between them, and
+//! the trusted sink that ends it. Nothing here depends on contestant code.
+
+pub mod sink;
+pub mod stream;
 
 use std::{
 	collections::HashMap,
@@ -8,9 +12,23 @@ use std::{
 	path::Path,
 };
 
+use qp_rusty_crystals_dilithium::fips202::{
+	shake256_absorb, shake256_finalize, shake256_squeeze, Shake256State,
+};
 use qp_rusty_crystals_lattice_attack::{Instance, Variant};
 
 pub const VARIANT: Variant = Variant::MlDsa44;
+
+/// SHAKE256 of `bytes`, 32 bytes as hex: how the sink and the verifier name
+/// the basis file they agree on.
+pub fn digest(bytes: &[u8]) -> String {
+	let mut state = Shake256State::default();
+	shake256_absorb(&mut state, bytes);
+	shake256_finalize(&mut state);
+	let mut out = [0u8; 32];
+	shake256_squeeze(&mut out, &mut state);
+	hex::encode(out)
+}
 
 /// `--key value` pairs; a flag without a value holds `"true"`.
 pub struct Flags {

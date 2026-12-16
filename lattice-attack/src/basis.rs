@@ -69,6 +69,12 @@ impl Basis {
 		w.write_all(&buf)
 	}
 
+	/// Upper bound on the [`Self::write_binary`] size of any `dim × dim`
+	/// basis: the header plus at most ten varint bytes per entry.
+	pub fn max_binary_len(dim: usize) -> usize {
+		BINARY_MAGIC.len() + 4 + 10 * dim * dim
+	}
+
 	/// Inverse of [`Self::write_binary`] for a basis of exactly `dim` rows.
 	/// Streams the input, so an untrusted file never costs more memory than
 	/// the `dim × dim` basis it claims to hold; rejects any other dimension

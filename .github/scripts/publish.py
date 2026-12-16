@@ -24,10 +24,20 @@ Runs are immutable: folding a run id that is already recorded reuses the
 stored run (the artifact of a re-run attempt is not consulted) and only
 recomputes the decision.
 
-Only `meta.json` and `score.json` are trusted. `report.json`, `SUBMISSION.toml`
-and the pull request title and author come from the contestant and are
-display-only: each field is kept only if it has the expected type and size,
-and anything else is dropped, never fatal. Everything written is strict JSON.
+Runs recorded under an older records schema are not comparable with current
+ones. An index left by an older schema is migrated whenever it is read: its
+runs stay listed, each marked with the schema it was recorded under, and its
+record is dropped, so it neither stands against a current run nor is promoted
+if its promotion was still pending. Every summary carries its `schema`.
+
+Only `meta.json`, `sink.json` and `score.json` are trusted. `sink.json` is
+written by the trusted sink that owns the scored file; a run is `accepted`
+only if the verifier scored exactly the bytes the sink wrote (their digests
+agree), and otherwise it is recorded as `failed`. `report.json`,
+`SUBMISSION.toml` and the pull request title and author come from the
+contestant and are display-only: each field is kept only if it has the
+expected type and size, and anything else is dropped, never fatal.
+Everything written is strict JSON.
 """
 
 import json
@@ -38,15 +48,17 @@ import sys
 import tomllib
 from pathlib import Path
 
-SCHEMA = 1
+SCHEMA = 2
 MAX_TEXT = 2000
 SUMMARY_FIELDS = [
-	"id", "commit", "pr", "author", "title", "name", "model", "harness", "note",
+	"schema", "id", "commit", "pr", "author", "title", "name", "model", "harness", "note",
 	"started", "finished", "budget_secs", "runner", "drand", "seed", "instance",
 	"status", "rejection", "score_bits", "effective_block_size", "effective_root_hermite",
-	"first_norm", "first_over_gh", "slope", "self_reported", "bench_exit", "smoke",
+	"first_norm", "first_over_gh", "slope", "self_reported", "bench_exit",
+	"snapshots", "last_snapshot_secs", "basis_digest", "smoke",
 	"promoted", "promotion", "run_url",
 ]
+SINK_FIELDS = ["snapshots", "last_snapshot_secs", "basis_digest"]
 META_FIELDS = ["commit", "pr", "started", "finished", "budget_secs", "runner", "drand", "seed", "bench_exit", "smoke", "run_url"]
 
 
@@ -89,7 +101,12 @@ def load_untrusted(path, parse):
 
 def load_run(artifact, pr):
 	meta = load_json(artifact / "meta.json")
+	sink = load_json(artifact / "sink.json", {})
 	score = load_json(artifact / "score.json", {})
+	status = score.get("status", "failed")
+	if status == "accepted" and not (sink.get("basis_digest") and sink["basis_digest"] == score.get("basis_digest")):
+		print("the verifier did not score the file the sink wrote: recording the run as failed", file=sys.stderr)
+		status, score = "failed", {}
 	report = load_untrusted(artifact / "report.json", json.loads)
 	submission = load_untrusted(artifact / "SUBMISSION.toml", tomllib.loads)
 	self_reported = {
@@ -105,8 +122,9 @@ def load_run(artifact, pr):
 		"author": text(author.get("login")),
 		"title": text(pr.get("title")),
 		**{k: text(submission.get(k)) for k in ["name", "model", "harness", "note"]},
-		"status": score.get("status", "failed"),
-		**{k: v for k, v in score.items() if k not in ("status", "basis_bytes")},
+		"status": status,
+		**{k: v for k, v in score.items() if k not in ("status", "basis_bytes", "basis_digest")},
+		**{k: sink.get(k) for k in SINK_FIELDS},
 		"self_reported": self_reported if any(v is not None for v in self_reported.values()) else None,
 		"promoted": False,
 		"promotion": None,
@@ -118,14 +136,14 @@ def summary(run):
 
 
 def beats(run, record, margin):
-	if run["status"] != "accepted" or run["smoke"]:
+	if run["status"] != "accepted" or run["smoke"] or run["bench_exit"] != 0:
 		return False
 	return record is None or run["score_bits"] > record["score_bits"] + margin
 
 
 def comment(run, record_before, new_record):
 	if run["status"] == "failed":
-		return f"The benchmark run [failed]({run['run_url']}) before producing a basis; see the job log."
+		return f"The benchmark run [failed]({run['run_url']}); see the job log."
 	if run["status"] == "rejected":
 		return f"The basis left by this submission was **rejected** by the verifier: {run['rejection']}.\n\n[Run log]({run['run_url']})."
 
@@ -214,15 +232,27 @@ def write_records(records, index, run=None):
 	(records / "index.json").write_text(json.dumps(index, indent=1, allow_nan=False) + "\n")
 
 
+def load_index(records):
+	"""The index, brought to the current schema: see the module docstring."""
+	index = load_json(records / "index.json", {"schema": SCHEMA, "record": None, "runs": []})
+	schema = index["schema"]
+	if type(schema) is not int or not 1 <= schema <= SCHEMA:
+		raise RuntimeError(f"records schema {schema!r} is not one this script reads; it writes schema {SCHEMA}")
+	if schema == SCHEMA:
+		return index
+	return {"schema": SCHEMA, "record": None, "runs": [{"schema": schema, **run} for run in index["runs"]]}
+
+
 def fold(artifact, records, pr_path, margin):
 	pr = load_json(pr_path, {})
-	index = load_json(records / "index.json", {"schema": SCHEMA, "record": None, "runs": []})
+	index = load_index(records)
 	run_id = str(load_json(artifact / "meta.json")["run_id"])
 	stored = load_json(records / "runs" / f"{run_id}.json")
 	record_before = index["record"]
 
 	if stored is not None:
 		run, new_record = stored, False
+		write_records(records, index)
 	else:
 		run = load_run(artifact, pr)
 		new_record = beats(run, record_before, margin)
@@ -241,7 +271,7 @@ def fold(artifact, records, pr_path, margin):
 		"record_commit": record["commit"] if pending else None,
 		"record_id": record["id"] if pending else None,
 		"comment": comment(run, record_before, new_record) if stored is None
-			else f"Run {run_id} was already recorded; this publication changed nothing.",
+			else f"Run {run_id} was already recorded; this publication did not change it.",
 	}
 	push_records(records, f"Run {os.environ.get('RUN_ID', run_id)}: PR #{run.get('pr')}, {run['status']}")
 	print(json.dumps(decision))
@@ -252,7 +282,7 @@ def fold(artifact, records, pr_path, margin):
 
 
 def mark_promoted(records, run_id):
-	index = load_json(records / "index.json")
+	index = load_index(records)
 	run_path = records / "runs" / f"{run_id}.json"
 	run = load_json(run_path)
 	run["promotion"] = "done"

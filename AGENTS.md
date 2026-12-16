@@ -12,11 +12,12 @@ keep it true when changing anything it describes.
 
 - `lattice-attack/` – instance generation, the `Reducer` harness, the
   certified verifier, `β_eff`, the binary basis format. Trusted.
-- `runner/` – trusted binary: `seed` and `verify`. Also a small library of
-  CLI helpers used by `bench`. Must never depend on `submission`.
+- `runner/` – trusted binary: `seed`, `sink` and `verify`. Also a small
+  library used by `bench`: CLI helpers, the snapshot stream framing and the
+  sink's acceptance rules. Must never depend on `submission`.
 - `bench/` – the only binary that links `submission`, and only under its
-  `submission` feature; runs it under the harness and writes the basis
-  snapshots the workflow scores.
+  `submission` feature; runs it under the harness and streams every counted
+  basis to `runner sink`, which writes the one the workflow scores.
 - `submission/` – the contestant's crate. `main` always holds the record.
   Not a workspace member. Its `Cargo.toml` sets `build = false` and every
   submission must keep it identical to `main`'s.
@@ -38,16 +39,26 @@ keep it true when changing anything it describes.
   the `submission/Cargo.toml` freeze in `intake` and `benchmark`, which is
   what stops a submission running code at build time. Anything that scores
   or publishes must be reachable without linking `submission` and must not
-  trust `report.json`, `events.jsonl` or the process exit code.
-- Scores come from `runner verify` on the basis copied out at the deadline.
-  Do not add any other path from a run to a number on the board.
+  trust `report.json`, `events.jsonl` or the process exit code: the exit
+  code may block a promotion, never earn one.
+- Scores come from `runner verify` on the basis the trusted sink wrote.
+  `bench` streams snapshots on its standard output; `runner sink`, outside
+  the sandbox with its own clock, keeps the newest one that fully arrived by
+  the deadline and is the only writer of `trusted/basis.bin`; `publish.py`
+  records a run as `accepted` only if the verifier's digest matches the
+  sink's, and `beats()` also requires `bench_exit == 0`. The sandbox never
+  holds a path to the scored file. Do not add any other path from a run to
+  a number on the board.
 - Every contestant-controlled input crosses the boundary through one guarded
-  path, and a new one must too. Files from the sandbox: imported while the
-  cgroup is frozen, regular file, bounded size. Files from the submission
-  commit: read from the git object store, regular mode, bounded size.
-  Contestant text (report values, `SUBMISSION.toml`, PR title): typed and
-  bounded in `publish.py`, strict JSON out. Contestant stdout: only inside
-  `::stop-commands::` markers. The sandbox never sees `.git` or a token.
+  path, and a new one must too. The basis: only through the sink. Other
+  files from the sandbox (`report.json`, `events.jsonl`, display-only):
+  imported while the cgroup is frozen, regular file, bounded size. Files
+  from the submission commit: read from the git object store, regular mode,
+  bounded size. Contestant text (report values, `SUBMISSION.toml`, PR
+  title): typed and bounded in `publish.py`, strict JSON out. Contestant
+  stdout is the snapshot stream and reaches only the sink; its stderr
+  reaches the job log only inside `::stop-commands::` markers. The sandbox
+  never sees `.git` or a token.
 - `intake` and the `publish` job run from `main` with write access
   (`pull_request_target`; `publish` is a job of `benchmark`, which intake
   always dispatches on `main`). They must never check out, build or execute

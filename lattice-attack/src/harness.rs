@@ -109,9 +109,13 @@ pub trait Reducer: Send {
 /// Time budget and harness options.
 #[derive(Clone, Debug)]
 pub struct Budget {
-	/// Wall-clock allowance measured from just before the first step. Capped
-	/// at [`MAX_WALL`].
+	/// Wall-clock allowance measured from [`Self::start`]. Capped at
+	/// [`MAX_WALL`].
 	pub wall: Duration,
+	/// When the clock started. `None` means just before the first step; a
+	/// caller that has already spent time, constructing the reducer say, sets
+	/// the instant that time began so it counts against `wall`.
+	pub start: Option<Instant>,
 	/// How long past the deadline to wait for an in-flight step before the
 	/// watchdog gives up on it. Capped at [`MAX_WALL`].
 	pub grace: Duration,
@@ -144,6 +148,7 @@ impl Budget {
 		let wall = wall.min(MAX_WALL);
 		Budget {
 			wall,
+			start: None,
 			grace: Duration::from_secs(5),
 			soft_margin: (Duration::from_millis(50) + wall / 200).min(wall / 4),
 			max_steps: None,
@@ -408,7 +413,7 @@ pub fn run<R: Reducer + 'static>(
 	let grace = budget.grace.min(MAX_WALL);
 	let soft_margin = budget.soft_margin.min(wall / 2);
 	let max_steps = budget.max_steps;
-	let started = Instant::now();
+	let started = budget.start.unwrap_or_else(Instant::now);
 	let deadline = started + wall;
 
 	let snapshot: Arc<Mutex<Option<Snapshot>>> = Arc::new(Mutex::new(None));
@@ -685,6 +690,20 @@ mod tests {
 		assert!(r.result.is_ok());
 		assert!(r.elapsed_secs < 0.5);
 		assert_eq!(r.basis.as_ref().unwrap().len(), inst.dim());
+	}
+
+	/// Time spent before `run` is called, such as constructing the reducer,
+	/// counts against the budget when the caller says when the clock started.
+	#[test]
+	fn budget_start_in_the_past_shortens_the_run() {
+		let inst = instance();
+		let mut b = budget(400);
+		b.start = Some(Instant::now() - Duration::from_millis(300));
+		let t = Instant::now();
+		let r = run(&inst, Swapper, &b, &mut NullObserver);
+		assert_eq!(r.termination, Termination::Deadline);
+		assert!(t.elapsed() < Duration::from_millis(250), "{:?}", t.elapsed());
+		assert!(r.elapsed_secs >= 0.3, "{}", r.elapsed_secs);
 	}
 
 	#[test]
