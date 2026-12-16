@@ -43,7 +43,10 @@ the basis you left behind generates the same lattice: exact integer
 membership plus determinant checks modulo three primes in `[2^62, 2^63)`
 derived by hashing the basis. It then computes the log-potential of the
 Gram–Schmidt profile from the exact integer Gram matrix with big-integer
-Cholesky, certified to within 10⁻⁶ nats.
+Cholesky, certified to within 10⁻⁶ nats. Verification is limited to 30
+minutes on the runner (an honest basis takes about ten); a basis that is
+not certified within the limit is rejected, like any other basis the
+verifier cannot certify.
 
 - **`score_bits`** `= (P(B₀) − P(B)) / ln 2`, the decrease in log-potential
   from the starting basis. This is the ranking metric. Every LLL swap

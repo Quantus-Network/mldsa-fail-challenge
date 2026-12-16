@@ -254,18 +254,38 @@ jobs:
           test "$sink_status" -eq 0
           test -s trusted/basis.bin
 
+      # An honest basis verifies in about ten minutes on the runner. The
+      # verifier's own precision and pass limits would let a valid but badly
+      # conditioned basis run for hours, so it gets a time limit, and a
+      # verification the limit ends is a rejection like any other basis the
+      # verifier cannot certify.
       - name: Verify (trusted)
         id: verify
+        timeout-minutes: 35
         env:
           SEED: ${{ steps.seed.outputs.seed }}
           N: ${{ inputs.n }}
           M: ${{ inputs.m }}
+          VERIFY_TIMEOUT_SECS: 1800
         run: |
           instance_flags=""
           if [ -n "$N" ]; then instance_flags="--n $N --m $M"; fi
           # shellcheck disable=SC2086
-          target/release/runner verify --seed "$SEED" $instance_flags \
-            --basis trusted/basis.bin --score trusted/score.json && echo "status=accepted" >> "$GITHUB_OUTPUT" || echo "status=rejected" >> "$GITHUB_OUTPUT"
+          timeout -s KILL "$VERIFY_TIMEOUT_SECS" \
+            target/release/runner verify --seed "$SEED" $instance_flags \
+            --basis trusted/basis.bin --score trusted/score.json && status=0 || status=$?
+          case $status in
+            0) echo "status=accepted" >> "$GITHUB_OUTPUT" ;;
+            1) echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
+            124 | 137)
+              echo "verifier killed after $VERIFY_TIMEOUT_SECS s"
+              jq -n --arg reason "verification exceeded $VERIFY_TIMEOUT_SECS s" \
+                '{status: "rejected", rejection: $reason}' > trusted/score.json
+              echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "runner verify exited $status"
+              exit 1 ;;
+          esac
           test -s trusted/score.json
 
       # Always written, so that publish can record a failed run against its
