@@ -12,9 +12,10 @@ keep it true when changing anything it describes.
 
 - `lattice-attack/` – instance generation, the `Reducer` harness, the
   certified verifier, `β_eff`, the binary basis format. Trusted.
-- `runner/` – trusted binary: `seed`, `sink` and `verify`. Also a small
-  library used by `bench`: CLI helpers, the snapshot stream framing and the
-  sink's acceptance rules. Must never depend on `submission`.
+- `runner/` – trusted binary: `seed` (verifies the drand beacon against the
+  pinned chain and the clock before deriving the seed), `sink` and `verify`.
+  Also a small library used by `bench`: CLI helpers, the snapshot stream
+  framing and the sink's acceptance rules. Must never depend on `submission`.
 - `bench/` – the only binary that links `submission`, and only under its
   `submission` feature; runs it under the harness and streams every counted
   basis to `runner sink`, which writes the one the workflow scores.

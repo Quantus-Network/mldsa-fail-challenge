@@ -158,11 +158,20 @@ jobs:
 
       - name: Derive the seed from drand
         id: seed
+        env:
+          # The League of Entropy's default chain, named by its hash; runner
+          # pins the same chain's public key.
+          DRAND_URL: https://api.drand.sh/8990e7a9aaed2ffed73dbd7092123d6f289930540d7651336225dc172e51b2ce/public/latest
         run: |
-          beacon=$(curl -fsS --retry 5 --retry-delay 10 https://api.drand.sh/public/latest)
-          round=$(echo "$beacon" | jq -r .round)
-          randomness=$(echo "$beacon" | jq -r .randomness)
-          seed=$(target/release/runner seed --randomness "$randomness" --commit "$COMMIT")
+          # Nothing in the response is trusted: runner refuses it unless its
+          # signature verifies against the pinned chain and its round is from
+          # the last minute, and this step then fails the run. Round and
+          # randomness come from runner's output, never from the response.
+          curl -fsS --retry 5 --retry-delay 10 --max-filesize 4096 "$DRAND_URL" > "$RUNNER_TEMP/beacon.json"
+          verified=$(target/release/runner seed --beacon "$RUNNER_TEMP/beacon.json" --commit "$COMMIT")
+          round=$(echo "$verified" | jq -r .round)
+          randomness=$(echo "$verified" | jq -r .randomness)
+          seed=$(echo "$verified" | jq -r .seed)
           echo "round=$round" >> "$GITHUB_OUTPUT"
           echo "randomness=$randomness" >> "$GITHUB_OUTPUT"
           echo "seed=$seed" >> "$GITHUB_OUTPUT"

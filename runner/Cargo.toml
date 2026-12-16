@@ -7,8 +7,10 @@ license = "Apache-2.0"
 description = "Trusted seed derivation and verification; never links the submission"
 
 [dependencies]
+bls12_381 = { workspace = true }
 hex = { workspace = true, features = ["std"] }
 qp-rusty-crystals-dilithium = { workspace = true }
 qp-rusty-crystals-lattice-attack = { path = "../lattice-attack" }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
