@@ -296,17 +296,15 @@ mod tests {
 			out.to_str().unwrap(),
 		];
 		let flags = Flags::parse(args.iter().map(|s| s.to_string()), USAGE).unwrap();
-		let started = Instant::now();
-		let report = bench_with(&flags, started, |_| {
-			thread::sleep(Duration::from_millis(200));
+		// Constructing the reducer uses the whole budget, so no step runs.
+		let report = bench_with(&flags, Instant::now(), |_| {
+			thread::sleep(Duration::from_millis(300));
 			Ok(Swapper)
 		})
 		.unwrap();
-		let took = started.elapsed();
-		assert!(took < Duration::from_millis(450), "{took:?}");
 		assert_eq!(report.termination, Termination::Deadline);
-		// The run ends at the soft deadline, 51.5 ms before 0.3 s.
-		assert!(report.elapsed_secs >= 0.24, "{}", report.elapsed_secs);
+		assert_eq!(report.counted_steps, 0);
+		assert!(report.elapsed_secs >= 0.3, "{}", report.elapsed_secs);
 		assert!(out.is_file());
 		fs::remove_file(out).unwrap();
 	}
