@@ -27,7 +27,7 @@ use qp_rusty_crystals_dilithium::fips202::{
 use qp_rusty_crystals_lattice_attack::{verify::verify, Basis};
 use runner::{
 	digest,
-	sink::{collect, Ended, Options, START_WITHIN},
+	sink::{collect, Ended, Options, DRAIN_WITHIN, START_WITHIN},
 	write_json, Flags,
 };
 
@@ -76,7 +76,8 @@ fn seed(flags: &Flags) -> Result<ExitCode, String> {
 
 /// Collects snapshots from standard input until the deadline, writes the
 /// newest accepted one to `--basis` and what happened to `--meta`, then
-/// drains the rest of the stream. Exits 1 if no snapshot was accepted.
+/// drains the rest of the stream for at most [`DRAIN_WITHIN`]. Exits 1 if
+/// no snapshot was accepted.
 fn sink(flags: &Flags, launched: Instant) -> Result<ExitCode, String> {
 	let instance = flags.instance()?;
 	let secs: f64 = flags.number("secs")?.ok_or("--secs is required")?;
@@ -113,7 +114,9 @@ fn sink(flags: &Flags, launched: Instant) -> Result<ExitCode, String> {
 		outcome.ended.label(),
 		error.map(|e| format!(" ({e})")).unwrap_or_default()
 	);
-	drain.finish();
+	if !drain.finish(DRAIN_WITHIN) {
+		println!("sink: the stream was still open {} s later; abandoned", DRAIN_WITHIN.as_secs());
+	}
 
 	Ok(if outcome.basis.is_some() {
 		ExitCode::SUCCESS

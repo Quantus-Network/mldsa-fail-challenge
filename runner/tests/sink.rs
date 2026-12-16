@@ -161,7 +161,26 @@ fn collection_ends_at_the_deadline_while_a_frame_is_still_arriving() {
 	tx.send(partial[6..].to_vec()).unwrap();
 	tx.send(snapshot_frame(&basis(3))).unwrap();
 	drop(tx);
-	drain.finish();
+	assert!(drain.finish(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_writer_that_never_ends_the_stream_cannot_hold_the_sink() {
+	let (tx, input) = feed();
+	tx.send(header_frame()).unwrap();
+	tx.send(snapshot_frame(&basis(1))).unwrap();
+	// Half a frame, then silence: the stream stays open.
+	tx.send(snapshot_frame(&basis(2))[..6].to_vec()).unwrap();
+
+	let (outcome, drain) = collect(input, Instant::now(), options(100));
+	assert_eq!(outcome.ended, Ended::Deadline);
+	assert_eq!(outcome.basis, Some(binary(&basis(1))));
+
+	let t = Instant::now();
+	assert!(!drain.finish(Duration::from_millis(100)));
+	let took = t.elapsed();
+	assert!(took >= Duration::from_millis(100) && took < Duration::from_secs(2), "{took:?}");
+	drop(tx);
 }
 
 #[test]
@@ -178,7 +197,7 @@ fn collection_ends_with_the_stream_before_the_deadline() {
 	assert_eq!(outcome.ended, Ended::Eof);
 	assert_eq!(outcome.basis, Some(binary(&basis(2))));
 	assert_eq!(outcome.snapshots, 2);
-	drain.finish();
+	assert!(drain.finish(Duration::from_secs(5)));
 }
 
 #[test]
@@ -198,7 +217,7 @@ fn a_protocol_error_ends_collection_and_keeps_the_last_good_basis() {
 	assert_eq!(outcome.basis, Some(binary(&basis(1))));
 	assert_eq!(outcome.snapshots, 1);
 	writer.join().unwrap();
-	drain.finish();
+	assert!(drain.finish(Duration::from_secs(5)));
 }
 
 #[test]
@@ -210,7 +229,7 @@ fn a_stream_without_a_header_yields_nothing() {
 	assert!(matches!(outcome.ended, Ended::Protocol(_)), "{:?}", outcome.ended);
 	assert_eq!(outcome.basis, None);
 	assert_eq!(outcome.snapshots, 0);
-	drain.finish();
+	assert!(drain.finish(Duration::from_secs(5)));
 }
 
 #[test]
@@ -220,7 +239,7 @@ fn an_empty_stream_ends_at_eof_with_nothing() {
 	let (outcome, drain) = collect(input, Instant::now(), options(10_000));
 	assert_eq!(outcome.ended, Ended::Eof);
 	assert_eq!(outcome.basis, None);
-	drain.finish();
+	assert!(drain.finish(Duration::from_secs(5)));
 }
 
 #[test]
@@ -251,5 +270,5 @@ fn a_backlog_of_snapshots_cannot_hold_collection_past_the_deadline() {
 	assert!(outcome.last_snapshot_secs.unwrap() <= budget.as_secs_f64());
 
 	drop(tx);
-	drain.finish();
+	assert!(drain.finish(Duration::from_secs(5)));
 }

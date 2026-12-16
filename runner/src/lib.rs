@@ -1,9 +1,11 @@
 //! Command-line plumbing shared by the trusted `runner` binary and the
-//! submission-linked `bench` binary, the snapshot stream between them, and
-//! the trusted sink that ends it. Nothing here depends on contestant code.
+//! `bench` host, the snapshot stream between them and the trusted sink that
+//! ends it, and the protocol between `bench` and the submission-linked
+//! `bench-worker`. Nothing here depends on contestant code.
 
 pub mod sink;
 pub mod stream;
+pub mod worker;
 
 use std::{
 	collections::HashMap,
