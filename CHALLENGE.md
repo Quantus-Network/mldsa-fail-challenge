@@ -115,8 +115,9 @@ alive.
 
 4. The result is posted on your pull request, with the seed, the drand round,
    the run log and the basis as artifacts. If it beats the standing record by
-   more than `PROMOTION_MARGIN_BITS`, your `submission/` is committed to
-   `main` and your name goes on the board at [mldsa.fail](https://mldsa.fail).
+   more than 10000 bits (`PROMOTION_MARGIN_BITS`), your `submission/` is
+   committed to `main` and your name goes on the board at
+   [mldsa.fail](https://mldsa.fail).
    The pull request is then closed. A smoke test leaves it open, and so does
    a publication that did not finish. Merging the pull request is not how a
    record lands on `main`.
@@ -149,11 +150,12 @@ Your crate is built and run as an unprivileged user with no network access.
 
 Two runs of the same code differ by the seed and by timing noise. A run takes
 the record only if it beats the standing score by more than the promotion
-margin (`PROMOTION_MARGIN_BITS`, a repository variable; zero until the spread
-on the reference runner has been measured, at which point the measured value
-is published here). Smoke-test runs with a reduced budget or instance are
-recorded but never ranked. Runs are recorded once: re-running a benchmark
-attempt does not change what was recorded for that run.
+margin (`PROMOTION_MARGIN_BITS`, a repository variable: 10000 bits). Three
+full 7200 s Progressive BKZ runs, block sizes 10 through 60, spread by 9645
+bits (`score_bits` max − min) on the reference runner. Smoke-test runs with a
+reduced budget or instance are recorded but never ranked. Runs are recorded
+once: re-running a benchmark attempt does not change what was recorded for
+that run.
 
 Runs recorded under records schema 1 measured the budget differently: the
 clock started after the reducer was constructed and the basis was taken from
