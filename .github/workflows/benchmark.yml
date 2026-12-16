@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Submission commit (on a submissions/pr-<n> branch)
+        description: Submission commit (on a submissions/pr-<n>-<sha> branch)
         required: true
       pr:
         description: Pull request number
@@ -102,7 +102,7 @@ jobs:
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
           parent=$(git rev-parse HEAD^)
           git merge-base --is-ancestor "$parent" origin/main
-          test -z "$(git diff --name-only "$parent" HEAD | grep -v '^submission/' || true)"
+          test -z "$(git diff --no-renames --name-only "$parent" HEAD | grep -v '^submission/' || true)"
           test -z "$(git ls-tree -r HEAD submission | awk '$1 != "100644" && $1 != "100755"')"
           # main's copy sets `build = false`: nothing runs at build time.
           git diff --quiet origin/main HEAD -- submission/Cargo.toml
@@ -396,7 +396,8 @@ jobs:
           git fetch --no-tags origin main "$COMMIT"
           test "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2
           git merge-base --is-ancestor "$COMMIT^" origin/main
-          test -z "$(git diff --name-only "$COMMIT^" "$COMMIT" | grep -v '^submission/' || true)"
+          test -z "$(git diff --no-renames --name-only "$COMMIT^" "$COMMIT" | grep -v '^submission/' || true)"
+          test -z "$(git ls-tree -r "$COMMIT" submission | awk '$1 != "100644" && $1 != "100755"')"
           git diff --quiet origin/main "$COMMIT" -- submission/Cargo.toml
           git checkout -q main && git reset -q --hard origin/main
           git rm -r -q submission
