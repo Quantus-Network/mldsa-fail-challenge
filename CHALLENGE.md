@@ -70,16 +70,19 @@ calibrated and announced before the challenge opens). Your reducer runs
 alone on a dedicated-vCPU runner (label in `BENCH_RUNNER`); the CPU model
 and vCPU count are recorded with every run.
 
-Time is enforced outside your process. The clock starts when `bench` is
-launched, before your `reducer()` is constructed. The harness counts a step
-only if it returned before the deadline, and streams every counted basis at
-once to a trusted sink running outside your sandbox with its own clock. The
-sink keeps the newest basis that has fully arrived by the deadline, and that
-copy is the only thing that gets scored: nothing in your sandbox can write
-it. A step that returns too close to the deadline for its basis to arrive in
-time is lost, so return when `should_stop()` says so. Your processes are
-left running so the run log can finish, and killed 15 minutes later if still
-alive.
+Time is enforced outside your process. Your reducer runs in a worker
+process of its own, `bench-worker`, driven over a pipe by the host, `bench`,
+which owns the harness and the clock. The clock starts when `bench` is
+launched, before your `reducer()` is constructed. After every step the
+worker sends the whole basis back; the harness counts a step only if its
+basis has arrived before the deadline, and streams every counted basis at
+once to a trusted sink with its own clock. The sink keeps the newest basis
+that has fully arrived by the deadline, and that copy is the only thing that
+gets scored: nothing in your sandbox holds that stream. A step that returns
+too close to the deadline for its basis to arrive in time is lost, so return
+when `should_stop()` says so. Once the run is over the host stops asking
+for steps, `ctx.cancelled()` turns true in a step still running, and your
+sandbox is killed.
 
 ## How to submit
 
@@ -92,18 +95,22 @@ alive.
 
    `Reducer::step` is called repeatedly with the current `&mut Basis` until
    the budget is spent; see `lattice-attack/src/harness.rs`. Use as many
-   threads as you like. Fill in `submission/SUBMISSION.toml` so the board
-   can say what you did. To try it on a small instance and score the result:
+   threads as you like, and print to standard error only: standard output
+   is the pipe to the host. Fill in `submission/SUBMISSION.toml` so the
+   board can say what you did. To try it on a small instance and score the
+   result:
 
    ```
-   cargo run --release -p bench --features submission -- \
+   cargo build --release -p bench-worker --features submission
+   cargo run --release -p bench -- \
      --seed <64 hex digits> --secs 60 --n 60 --m 60 --basis basis.bin
    cargo run --release -p runner -- verify \
      --seed <same seed> --n 60 --m 60 --basis basis.bin --score score.json
    ```
 
-   Only that `bench` command builds your crate: the workspace's own
-   `cargo test` and `clippy` leave it out.
+   Only that `bench-worker` build compiles your crate: the workspace's own
+   `cargo test` and `clippy` leave it out, and `bench` itself never links
+   it.
 
 2. Open a pull request against `main`. A pull request that touches anything
    outside `submission/` is refused.
@@ -140,10 +147,10 @@ Your crate is built and run as an unprivileged user with no network access.
 - Reading the seed, the instance or anything else from outside the harness.
 - Precomputation keyed to a specific instance. Instances are fresh per run.
 - Producing the scored basis by any means other than returning it from
-  `Reducer::step`. The scored file is written only by the trusted sink, from
-  the harness's own snapshots, and is checked for lattice membership: a step
-  that returns anything but a basis of the instance's lattice forfeits the
-  run.
+  `Reducer::step`. Your process holds nothing but its pipes to the host; the
+  scored file is written only by the trusted sink, from the host's own
+  snapshots, and is checked for lattice membership: a step that returns
+  anything but a basis of the instance's lattice forfeits the run.
 
 ## Comparability
 

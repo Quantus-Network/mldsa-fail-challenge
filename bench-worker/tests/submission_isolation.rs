@@ -1,9 +1,11 @@
 //! Contestant code must only ever be built by `benchmark.yml`, inside the
-//! sandbox. These tests pin the structure that makes that true for every
-//! command run without `bench`'s `submission` feature: `submission` is not a
-//! workspace member, and only that feature links it.
+//! sandbox, and only ever run in `bench-worker`. These tests pin the
+//! structure that makes that true for every command run without
+//! `bench-worker`'s `submission` feature: `submission` is not a workspace
+//! member, only that feature links it, and the `bench` host has no path to
+//! it at all.
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const WORKSPACE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
@@ -34,36 +36,40 @@ fn tree_packages(args: &[&str]) -> Vec<String> {
 #[test]
 fn submission_is_not_a_workspace_member() {
 	let members = tree_packages(&["--workspace", "--depth", "0"]);
-	assert!(members.contains(&"bench".to_owned()), "members: {members:?}");
+	assert!(members.contains(&"bench-worker".to_owned()), "members: {members:?}");
 	assert!(!members.contains(&"submission".to_owned()), "members: {members:?}");
 }
 
 #[test]
 fn default_features_never_reach_submission() {
 	let packages = tree_packages(&["--workspace", "-e", "normal,build,dev"]);
-	assert!(packages.contains(&"bench".to_owned()), "packages: {packages:?}");
+	assert!(packages.contains(&"bench-worker".to_owned()), "packages: {packages:?}");
 	assert!(!packages.contains(&"submission".to_owned()), "packages: {packages:?}");
 }
 
 #[test]
-fn submission_feature_links_it() {
-	let packages = tree_packages(&["-p", "bench", "-F", "submission", "-e", "normal"]);
+fn submission_feature_links_it_into_the_worker_only() {
+	let packages = tree_packages(&["-p", "bench-worker", "-F", "submission", "-e", "normal"]);
 	assert!(packages.contains(&"submission".to_owned()), "packages: {packages:?}");
+	// The host has no feature to enable and no optional dependency to reach.
+	let packages = tree_packages(&["-p", "bench", "-e", "normal,build,dev"]);
+	assert!(packages.contains(&"bench".to_owned()), "packages: {packages:?}");
+	assert!(!packages.contains(&"submission".to_owned()), "packages: {packages:?}");
+	let manifest = std::fs::read_to_string(format!("{WORKSPACE}/bench/Cargo.toml")).unwrap();
+	assert!(!manifest.contains("submission =") && !manifest.contains("[features]"), "{manifest}");
 }
 
 /// Under `--features submission` the binary links the submission and this
 /// assertion does not apply.
 #[cfg(not(feature = "submission"))]
 #[test]
-fn bench_without_feature_exits_2() {
-	let basis = std::env::temp_dir().join(format!("bench-isolation-{}.bin", std::process::id()));
-	let output = Command::new(env!("CARGO_BIN_EXE_bench"))
-		.args(["--seed", &"ab".repeat(32), "--secs", "1", "--n", "8", "--m", "6", "--basis"])
-		.arg(&basis)
+fn worker_without_feature_exits_2() {
+	let output = Command::new(env!("CARGO_BIN_EXE_bench-worker"))
+		.stdin(Stdio::null())
 		.output()
-		.expect("cannot run bench");
+		.expect("cannot run bench-worker");
 	let stderr = String::from_utf8_lossy(&output.stderr);
 	assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
 	assert!(stderr.contains("built without the `submission` feature"), "stderr:\n{stderr}");
-	assert!(!basis.exists(), "{} was written", basis.display());
+	assert!(output.stdout.is_empty(), "the worker answered without a reducer");
 }
