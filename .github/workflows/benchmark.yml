@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Submission commit (on a submissions/pr-<n> branch)
+        description: Submission commit (on a submissions/pr-<n>-<sha> branch)
         required: true
       pr:
         description: Pull request number
@@ -101,7 +101,7 @@ jobs:
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
           parent=$(git rev-parse HEAD^)
           git merge-base --is-ancestor "$parent" origin/main
-          test -z "$(git diff --name-only "$parent" HEAD | grep -v '^submission/' || true)"
+          test -z "$(git diff --no-renames --name-only "$parent" HEAD | grep -v '^submission/' || true)"
           test -z "$(git ls-tree -r HEAD submission | awk '$1 != "100644" && $1 != "100755"')"
           # main's copy sets `build = false`: nothing runs at build time.
           git diff --quiet origin/main HEAD -- submission/Cargo.toml
@@ -164,11 +164,20 @@ jobs:
 
       - name: Derive the seed from drand
         id: seed
+        env:
+          # The League of Entropy's default chain, named by its hash; runner
+          # pins the same chain's public key.
+          DRAND_URL: https://api.drand.sh/8990e7a9aaed2ffed73dbd7092123d6f289930540d7651336225dc172e51b2ce/public/latest
         run: |
-          beacon=$(curl -fsS --retry 5 --retry-delay 10 https://api.drand.sh/public/latest)
-          round=$(echo "$beacon" | jq -r .round)
-          randomness=$(echo "$beacon" | jq -r .randomness)
-          seed=$(target/release/runner seed --randomness "$randomness" --commit "$COMMIT")
+          # Nothing in the response is trusted: runner refuses it unless its
+          # signature verifies against the pinned chain and its round is from
+          # the last minute, and this step then fails the run. Round and
+          # randomness come from runner's output, never from the response.
+          curl -fsS --retry 5 --retry-delay 10 --max-filesize 4096 "$DRAND_URL" > "$RUNNER_TEMP/beacon.json"
+          verified=$(target/release/runner seed --beacon "$RUNNER_TEMP/beacon.json" --commit "$COMMIT")
+          round=$(echo "$verified" | jq -r .round)
+          randomness=$(echo "$verified" | jq -r .randomness)
+          seed=$(echo "$verified" | jq -r .seed)
           echo "round=$round" >> "$GITHUB_OUTPUT"
           echo "randomness=$randomness" >> "$GITHUB_OUTPUT"
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
@@ -223,18 +232,38 @@ jobs:
           test "$sink_status" -eq 0
           test -s trusted/basis.bin
 
+      # An honest basis verifies in about ten minutes on the runner. The
+      # verifier's own precision and pass limits would let a valid but badly
+      # conditioned basis run for hours, so it gets a time limit, and a
+      # verification the limit ends is a rejection like any other basis the
+      # verifier cannot certify.
       - name: Verify (trusted)
         id: verify
+        timeout-minutes: 35
         env:
           SEED: ${{ steps.seed.outputs.seed }}
           N: ${{ inputs.n }}
           M: ${{ inputs.m }}
+          VERIFY_TIMEOUT_SECS: 1800
         run: |
           instance_flags=""
           if [ -n "$N" ]; then instance_flags="--n $N --m $M"; fi
           # shellcheck disable=SC2086
-          target/release/runner verify --seed "$SEED" $instance_flags \
-            --basis trusted/basis.bin --score trusted/score.json && echo "status=accepted" >> "$GITHUB_OUTPUT" || echo "status=rejected" >> "$GITHUB_OUTPUT"
+          timeout -s KILL "$VERIFY_TIMEOUT_SECS" \
+            target/release/runner verify --seed "$SEED" $instance_flags \
+            --basis trusted/basis.bin --score trusted/score.json && status=0 || status=$?
+          case $status in
+            0) echo "status=accepted" >> "$GITHUB_OUTPUT" ;;
+            1) echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
+            124 | 137)
+              echo "verifier killed after $VERIFY_TIMEOUT_SECS s"
+              jq -n --arg reason "verification exceeded $VERIFY_TIMEOUT_SECS s" \
+                '{status: "rejected", rejection: $reason}' > trusted/score.json
+              echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "runner verify exited $status"
+              exit 1 ;;
+          esac
           test -s trusted/score.json
 
       # Always written, so that publish can record a failed run against its
@@ -374,7 +403,8 @@ jobs:
           git fetch --no-tags origin main "$COMMIT"
           test "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2
           git merge-base --is-ancestor "$COMMIT^" origin/main
-          test -z "$(git diff --name-only "$COMMIT^" "$COMMIT" | grep -v '^submission/' || true)"
+          test -z "$(git diff --no-renames --name-only "$COMMIT^" "$COMMIT" | grep -v '^submission/' || true)"
+          test -z "$(git ls-tree -r "$COMMIT" submission | awk '$1 != "100644" && $1 != "100755"')"
           git diff --quiet origin/main "$COMMIT" -- submission/Cargo.toml
           git checkout -q main && git reset -q --hard origin/main
           git rm -r -q submission

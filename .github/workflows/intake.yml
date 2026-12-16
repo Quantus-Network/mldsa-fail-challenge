@@ -3,8 +3,10 @@
 # Runs in the base repository's context (pull_request_target) with write
 # access, so it never executes anything from the pull request: it only copies
 # the PR's `submission/` directory onto `main` and records the result on a
-# `submissions/pr-<n>` branch. The `run` label is the maintainer's approval
-# for one benchmark run and is removed as soon as the run is queued.
+# `submissions/pr-<n>-<sha>` branch of its own, which nothing moves later, so
+# a queued run's commit stays fetchable when the PR is labelled again. The
+# `run` label is the maintainer's approval for one benchmark run and is
+# removed as soon as the run is queued.
 name: Intake
 
 on:
@@ -45,7 +47,7 @@ jobs:
 
       - name: Reject changes outside submission/
         run: |
-          outside=$(git diff --name-only "$(git merge-base main pr-head)" pr-head | grep -v '^submission/' || true)
+          outside=$(git diff --no-renames --name-only "$(git merge-base main pr-head)" pr-head | grep -v '^submission/' || true)
           if [ -n "$outside" ]; then
             printf 'This pull request changes files outside `submission/`, which is the only editable path:\n\n```\n%s\n```\n\nSee CHALLENGE.md.\n' "$outside" > reason.md
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reason.md
@@ -77,8 +79,8 @@ jobs:
           git add -A submission
           git commit -q -m "PR #$PR: $PR_TITLE" -m "Submission $PR_HEAD by @$PR_AUTHOR, replayed onto main $(git rev-parse --short main)." \
             --author="$PR_AUTHOR <$PR_AUTHOR_ID+$PR_AUTHOR@users.noreply.github.com>"
-          test -z "$(git diff --name-only main HEAD | grep -v '^submission/' || true)"
-          git push -f origin "HEAD:refs/heads/submissions/pr-$PR"
+          test -z "$(git diff --no-renames --name-only main HEAD | grep -v '^submission/' || true)"
+          git push origin "HEAD:refs/heads/submissions/pr-$PR-$(git rev-parse HEAD)"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Queue the benchmark

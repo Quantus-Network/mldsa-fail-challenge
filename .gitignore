@@ -2,3 +2,4 @@
 .DS_Store
 *.report.json
 events.jsonl
+__pycache__/

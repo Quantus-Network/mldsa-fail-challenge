@@ -21,8 +21,14 @@ seed nobody can choose:
 seed = SHAKE256("mldsa.fail/seed/v1" ‖ drand randomness ‖ submission commit)
 ```
 
-The drand beacon round is the latest one when the run starts; the submission
-commit is fixed before the beacon is read. Instances carry no public key and
+The drand beacon round is the latest one of the League of Entropy's default
+chain when the run starts; the submission commit is fixed before the beacon
+is read. The runner checks the round's BLS signature against that chain's
+public key and that the round was scheduled within the last 60 seconds, and
+stops the run otherwise: whoever serves the beacon can at most hand over a
+genuine round from that minute, not choose the seed. The round and its
+randomness are recorded with every run.
+Instances carry no public key and
 no planted secret: the lattice is the one a key-recovery attack reduces,
 minus the public key's target row, so there is nothing to find other than a
 shorter basis. On a real key, with that target appended as one extra row,
@@ -37,11 +43,17 @@ the basis you left behind generates the same lattice: exact integer
 membership plus determinant checks modulo three primes in `[2^62, 2^63)`
 derived by hashing the basis. It then computes the log-potential of the
 Gram–Schmidt profile from the exact integer Gram matrix with big-integer
-Cholesky, certified to within 10⁻⁶ nats.
+Cholesky, certified to within 10⁻⁶ nats. Verification is limited to 30
+minutes on the runner (an honest basis takes about ten); a basis that is
+not certified within the limit is rejected, like any other basis the
+verifier cannot certify.
 
 - **`score_bits`** `= (P(B₀) − P(B)) / ln 2`, the decrease in log-potential
-  from the starting basis. This is the ranking metric: every LLL swap and
-  every BKZ insertion decreases it.
+  from the starting basis. This is the ranking metric. Every LLL swap
+  decreases it. A BKZ insertion lowers the front of its block but can raise
+  the potential elsewhere in the block, so a single tour can give back a
+  fraction of a bit; the sink scores the newest basis it received, not the
+  best one.
 - **`β_eff`** is the headline number. It is the block size at which an
   idealised BKZ (Z-shaped profile on a q-ary lattice, GSA slope from the
   root Hermite factor) would reach the same log-potential. It is a monotone
@@ -153,7 +165,7 @@ attempt does not change what was recorded for that run.
 Runs recorded under records schema 1 measured the budget differently: the
 clock started after the reducer was constructed and the basis was taken from
 the sandbox 15 s after the deadline. They are not comparable with runs
-recorded under schema 2 and are never the standing record.
+recorded under any later schema and are never the standing record.
 
 Runs recorded under records schema 2 reduced a lattice of dimension 2049
 that carried a target row `(0, t1·2¹³, 1)` with `t1` uniform in

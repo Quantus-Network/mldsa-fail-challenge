@@ -49,3 +49,4 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - run: cargo test --workspace --locked
+      - run: python3 -I .github/scripts/publish_test.py
