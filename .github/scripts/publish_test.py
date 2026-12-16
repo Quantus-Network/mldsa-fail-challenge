@@ -206,6 +206,33 @@ class SchemaMigration(RecordsCase):
 		index = self.index()
 		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("3", 3), ("2", 3), ("1", 1)])
 
+	def test_a_schema_2_index_keeps_the_schema_each_run_carries(self):
+		"""The index as schema 2 left it: its runs carry their own `schema`, one of them migrated from schema 1."""
+		two = {
+			"schema": 2,
+			"id": "2",
+			"commit": "2" * 40,
+			"pr": 5,
+			"status": "accepted",
+			"score_bits": 100.0,
+			"bench_exit": 0,
+			"smoke": False,
+			"promoted": True,
+			"promotion": "done",
+			"run_url": "http://example",
+		}
+		one = {**two, "schema": 1, "id": "1", "commit": "1" * 40, "pr": 4, "promoted": False, "promotion": None}
+		(self.records / "index.json").write_text(json.dumps({"schema": 2, "record": two, "runs": [two, one]}))
+		decision = self.fold(3, 9, 1.0)
+		self.assertTrue(decision["promote"])
+		self.assertEqual(decision["record_id"], "3")
+		self.assertNotIn("100.0", decision["comment"])
+		index = self.index()
+		self.assertEqual(index["schema"], 3)
+		self.assertEqual(index["record"]["id"], "3")
+		self.assertEqual([(r["id"], r["schema"]) for r in index["runs"]], [("3", 3), ("2", 2), ("1", 1)])
+		self.assertEqual(index["runs"][1]["score_bits"], 100.0)
+
 	def test_a_pending_legacy_promotion_is_dropped(self):
 		legacy(self.records, "pending")
 		decision = self.fold(2, 9, 1.0, bench_exit=1)

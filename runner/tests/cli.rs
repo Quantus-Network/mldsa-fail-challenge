@@ -102,7 +102,7 @@ fn sink_with_nothing_accepted_writes_no_basis_and_fails() {
 	{
 		let stdin = child.stdin.as_mut().unwrap();
 		write_header(stdin).unwrap();
-		// Wrong dimension: a 2 × 2 basis for an 15-dimensional instance.
+		// Wrong dimension: a 2 × 2 basis for a 14-dimensional instance.
 		write_snapshot(
 			stdin,
 			&qp_rusty_crystals_lattice_attack::Basis::new(vec![vec![1, 0], vec![0, 1]]),
