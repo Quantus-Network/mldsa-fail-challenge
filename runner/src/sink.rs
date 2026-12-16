@@ -12,12 +12,14 @@
 //!
 //! The stream is contestant-controlled, so the sink never holds more of it
 //! than it is working on: one frame being read, one being checked and the
-//! newest accepted one. A writer faster than that waits on the pipe.
+//! newest accepted one. A writer faster than that waits on the pipe, and
+//! one that never ends the stream is abandoned [`DRAIN_WITHIN`] after
+//! collection stops.
 
 use std::{
 	io::{self, Read},
 	sync::mpsc::{self, RecvTimeoutError},
-	thread::{self, JoinHandle},
+	thread,
 	time::{Duration, Instant},
 };
 
@@ -28,6 +30,12 @@ use crate::stream::{max_frame_len, read_header, read_snapshot};
 /// How long after launch the header may arrive before the clock starts
 /// without it. Covers process start-up, not computation.
 pub const START_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long after collection the sink keeps reading, so that a writer
+/// finishing its last frame sees a drained pipe rather than a broken one. A
+/// writer still going after that is abandoned: the sink's own finish is
+/// bounded whatever the stream does.
+pub const DRAIN_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -170,14 +178,34 @@ enum Event {
 
 /// What is left of a stream once collection has stopped. The reader keeps
 /// consuming it, holding none of it, so the writer is never left blocked on
-/// a full pipe; [`Self::finish`] waits for the stream to end.
+/// a full pipe; [`Self::finish`] waits for the stream to end, for a while.
 pub struct Drain {
-	reader: JoinHandle<()>,
+	/// Disconnects when the reader thread ends.
+	reader_done: mpsc::Receiver<()>,
 }
 
 impl Drain {
-	pub fn finish(self) {
-		let _ = self.reader.join();
+	/// Whether the stream ended within `within`. If not, the reader is left
+	/// behind, blocked on a stream nobody else holds, and ends with the
+	/// process.
+	pub fn finish(self, within: Duration) -> bool {
+		matches!(self.reader_done.recv_timeout(within), Err(RecvTimeoutError::Disconnected))
+	}
+}
+
+/// Records the instant each read returned, so that a frame can be stamped
+/// with the arrival of its last byte rather than with a later look at the
+/// clock.
+struct Stamped<R> {
+	inner: R,
+	last_read: Instant,
+}
+
+impl<R: Read> Read for Stamped<R> {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		let read = self.inner.read(buf);
+		self.last_read = Instant::now();
+		read
 	}
 }
 
@@ -196,32 +224,34 @@ pub fn collect(
 	options: Options,
 ) -> (Outcome, Drain) {
 	let (tx, rx) = mpsc::sync_channel(0);
+	let (reader_alive, reader_done) = mpsc::channel();
 	let max_len = max_frame_len(options.dim);
-	let reader = thread::spawn(move || {
-		let mut input = input;
-		// The stamp is taken before the hand-off, which may wait for the
-		// collector. A send fails once collection has stopped.
-		let hand_over = |event| tx.send((Instant::now(), event)).is_ok();
+	thread::spawn(move || {
+		let _reader_alive = reader_alive;
+		let mut input = Stamped { inner: input, last_read: Instant::now() };
+		// A hand-off may wait for the collector, and fails once collection
+		// has stopped; the stamp is the read's, not the hand-off's.
+		let hand_over = |at, event| tx.send((at, event)).is_ok();
 		let mut more = match read_header(&mut input) {
-			Ok(true) => hand_over(Event::Header),
+			Ok(true) => hand_over(input.last_read, Event::Header),
 			Ok(false) => {
-				hand_over(Event::Eof);
+				hand_over(input.last_read, Event::Eof);
 				false
 			},
 			Err(e) => {
-				hand_over(Event::Protocol(format!("header: {e}")));
+				hand_over(input.last_read, Event::Protocol(format!("header: {e}")));
 				false
 			},
 		};
 		while more {
 			more = match read_snapshot(&mut input, max_len) {
-				Ok(Some(bytes)) => hand_over(Event::Snapshot(bytes)),
+				Ok(Some(bytes)) => hand_over(input.last_read, Event::Snapshot(bytes)),
 				Ok(None) => {
-					hand_over(Event::Eof);
+					hand_over(input.last_read, Event::Eof);
 					false
 				},
 				Err(e) => {
-					hand_over(Event::Protocol(e.to_string()));
+					hand_over(input.last_read, Event::Protocol(e.to_string()));
 					false
 				},
 			};
@@ -253,5 +283,5 @@ pub fn collect(
 	};
 	// From here the reader's hand-offs fail and it only discards.
 	drop(rx);
-	(sink.outcome(ended), Drain { reader })
+	(sink.outcome(ended), Drain { reader_done })
 }

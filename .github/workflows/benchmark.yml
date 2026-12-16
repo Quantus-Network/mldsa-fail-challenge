@@ -1,14 +1,16 @@
 # Runs one submission commit for the fixed budget and verifies what it left.
 #
 # Trust boundary: everything in this job runs as the `runner` user except the
-# build and execution of `bench`, which is the only binary that links the
-# submission. Those run as the unprivileged `contestant` user with no network.
-# `bench` streams every basis the harness counts on its standard output into
-# `runner sink`, a trusted process outside the sandbox with its own clock,
-# which keeps the newest basis that fully arrived by the deadline and is the
-# only writer of the scored file. The trusted `runner verify` scores that
-# file, and publication requires the two to agree on its digest.
-# Nothing the sandboxed process prints or writes affects the score.
+# build and execution of `bench-worker`, which is the only binary that links
+# the submission. Those run as the unprivileged `contestant` user with no
+# network. `bench`, the host, runs as the `runner` user: it starts the worker
+# inside the sandbox, drives the reducer through two pipes and streams every
+# basis the harness counts on its own standard output into `runner sink`, a
+# trusted process with its own clock, which keeps the newest basis that fully
+# arrived by the deadline and is the only writer of the scored file. The
+# trusted `runner verify` scores that file, and publication requires the two
+# to agree on its digest. Nothing the sandboxed process prints or writes
+# affects the score: it holds no descriptor but its pipes to the host.
 #
 # Publication is the second job of this workflow rather than a workflow_run
 # listener: GitHub suppresses workflow_run events for runs dispatched with
@@ -63,16 +65,13 @@ env:
   COMMIT: ${{ inputs.commit }}
   PR: ${{ inputs.pr }}
   SECS: ${{ inputs.secs || vars.BENCH_SECS || '7200' }}
-  # Backstop only: the sink stops accepting snapshots at the deadline; this
-  # kills a process that ignores the budget while still leaving time for a
-  # normal exit.
+  # Backstop only: the sink stops accepting snapshots at the deadline and the
+  # host ends the run itself; this kills a host that somehow does not.
   KILL_AFTER_SECS: 900
   WORK: /work
-  OUT: /work/out
   # Every sandboxed process lives in this cgroup (root-owned, not delegated,
   # so the contestant can neither leave it nor touch its control files).
-  # Freezing it stops every process in it until it is thawed, unlike SIGSTOP,
-  # which a pre-armed timer signalling SIGCONT undoes.
+  # Killing it ends every process in it, whatever it forked.
   CGROUP: /sys/fs/cgroup/contestant
   CARGO_TERM_COLOR: never
 
@@ -113,8 +112,8 @@ jobs:
           rustup show active-toolchain
           cargo fetch --locked
 
-      - name: Build the trusted runner
-        run: cargo build --release --locked --offline -p runner
+      - name: Build the trusted runner and host
+        run: cargo build --release --locked --offline -p runner -p bench
 
       - name: Create the sandbox user
         run: |
@@ -122,15 +121,15 @@ jobs:
           sudo iptables -I OUTPUT -m owner --uid-owner contestant -j REJECT
           sudo ip6tables -I OUTPUT -m owner --uid-owner contestant -j REJECT
           chmod o+x "$HOME" && chmod -R a+rX "$HOME/.rustup"
-          sudo mkdir -p "$WORK/src" "$WORK/.cargo" "$OUT"
+          sudo mkdir -p "$WORK/src" "$WORK/.cargo"
           sudo rsync -a --exclude target --exclude .git ./ "$WORK/src/"
           sudo cp -r "$HOME/.cargo/registry" "$WORK/.cargo/registry"
           # The source tree stays root-owned, readable but not writable by
           # the sandbox: the build writes only to target/ and its CARGO_HOME.
           sudo mkdir "$WORK/src/target"
-          sudo chown -R contestant:contestant "$WORK/.cargo" "$WORK/src/target" "$OUT"
+          sudo chown -R contestant:contestant "$WORK/.cargo" "$WORK/src/target"
           sudo mkdir "$CGROUP"
-          test -f "$CGROUP/cgroup.freeze"
+          test -f "$CGROUP/cgroup.kill"
           toolchain_bin=$(dirname "$(rustup which cargo)")
           sudo tee /usr/local/bin/sandboxed >/dev/null <<EOF
           #!/bin/sh
@@ -139,6 +138,13 @@ jobs:
           EOF
           sudo chmod 755 /usr/local/bin/sandboxed
           echo "SANDBOX=sudo /usr/local/bin/sandboxed" >> "$GITHUB_ENV"
+          # What the host starts as its worker: the sandboxed binary, with
+          # the host's pipes as its standard input and output.
+          sudo tee /usr/local/bin/sandboxed-worker >/dev/null <<EOF
+          #!/bin/sh
+          exec sudo -n /usr/local/bin/sandboxed "$WORK/src/target/release/bench-worker"
+          EOF
+          sudo chmod 755 /usr/local/bin/sandboxed-worker
           sudo /usr/local/bin/sandboxed sh -c 'curl -sS --max-time 5 https://api.github.com >/dev/null 2>&1 && exit 1 || echo "network blocked"'
           sudo /usr/local/bin/sandboxed sh -c 'test "$(cat /proc/self/cgroup)" = "0::/contestant" && ! echo 0 > '"$CGROUP"'/cgroup.freeze 2>/dev/null && echo "cgroup confined"'
 
@@ -149,9 +155,9 @@ jobs:
           cd "$WORK/src"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          $SANDBOX cargo build --release --locked --offline -p bench --features submission 2>&1 | tail -n 40
+          $SANDBOX cargo build --release --locked --offline -p bench-worker --features submission 2>&1 | tail -n 40
           echo "::$guard::"
-          test -x "$WORK/src/target/release/bench"
+          test -x "$WORK/src/target/release/bench-worker"
           # Nothing a build script started survives into the run.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           test -z "$(cat "$CGROUP/cgroup.procs")"
@@ -190,9 +196,10 @@ jobs:
           started=$(date -u +%FT%TZ)
           echo "started=$started" >> "$GITHUB_OUTPUT"
           # The sink reads the snapshot stream from a FIFO only this shell
-          # can open; `bench` inherits its write end as standard output, so
-          # the sandbox never holds a path to the scored file. The sink's
-          # clock starts when the stream's header arrives, and it writes
+          # can open; the host inherits its write end as standard output and
+          # starts the worker with pipes of its own, so no sandboxed process
+          # holds the stream or a path to the scored file. The sink's clock
+          # starts when the stream's header arrives, and it writes
           # trusted/basis.bin at its deadline whatever the sandbox does next.
           mkfifo -m 600 trusted/snapshots
           # shellcheck disable=SC2086
@@ -201,49 +208,20 @@ jobs:
             < trusted/snapshots > trusted/sink.log 2>&1 &
           sink_pid=$!
           # shellcheck disable=SC2086
-          $SANDBOX timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
-            "$WORK/src/target/release/bench" --seed "$SEED" --secs "$SECS" $instance_flags \
-            --basis - --report "$OUT/report.json" --events "$OUT/events.jsonl" \
+          timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
+            target/release/bench --seed "$SEED" --secs "$SECS" $instance_flags \
+            --basis - --worker /usr/local/bin/sandboxed-worker \
+            --report trusted/report.json --events trusted/events.jsonl \
             > trusted/snapshots 2> trusted/bench.log &
           bench_pid=$!
-
-          # Freezes the sandbox cgroup and returns once the kernel reports
-          # every process in it frozen; nothing in it runs again until thawed.
-          freeze() {
-            echo 1 | sudo tee "$CGROUP/cgroup.freeze" >/dev/null
-            for _ in $(seq 600); do
-              grep -q '^frozen 1$' "$CGROUP/cgroup.events" && return 0
-              sleep 0.1
-            done
-            echo "sandbox did not freeze"
-            return 1
-          }
-
-          # Imports a display-only sandbox file, to be called only while
-          # frozen. Only plain regular files within the size bound are
-          # accepted, read as the sandbox user (outside the cgroup) so a link
-          # to anything else on the host is unreadable rather than copied.
-          import_file() {
-            local src=$1 dst=$2 max=$3 kind size
-            kind=$(sudo -u contestant stat -c %F -- "$src" 2>/dev/null) || { echo "$src: missing"; return 1; }
-            size=$(sudo -u contestant stat -c %s -- "$src")
-            if [ "$kind" != "regular file" ] || [ "$size" -gt "$max" ]; then
-              echo "$src: refused ($kind, $size bytes)"
-              return 1
-            fi
-            sudo -u contestant cat -- "$src" > "$dst"
-          }
 
           wait $bench_pid && status=0 || status=$?
           echo "bench exit $status"
           echo "exit=$status" >> "$GITHUB_OUTPUT"
           echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
           rm -f trusted/snapshots
-          if freeze; then
-            import_file "$OUT/report.json" trusted/report.json $((64 * 1024 * 1024)) || true
-            import_file "$OUT/events.jsonl" trusted/events.jsonl $((64 * 1024 * 1024)) || true
-          fi
-          # Ends whatever is left in the sandbox, and with it the stream.
+          # Ends whatever is left in the sandbox: the host cannot signal a
+          # worker started through sudo.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           wait $sink_pid && sink_status=0 || sink_status=$?
           guard=$(openssl rand -hex 16)

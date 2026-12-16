@@ -10,6 +10,7 @@
 //! watchdog ends the run on the last snapshot.
 
 use std::{
+	collections::VecDeque,
 	io::{self, Write},
 	sync::{
 		atomic::{AtomicBool, Ordering},
@@ -77,6 +78,25 @@ impl StepContext {
 		self.cancel.load(Ordering::Relaxed) || self.stop.load(Ordering::Relaxed)
 	}
 
+	/// A context for a step driven outside [`run`], by a process acting on
+	/// a harness's behalf; `stop` is raised when that run is over.
+	pub fn new(
+		started: Instant,
+		deadline: Instant,
+		soft_margin: Duration,
+		step: u64,
+		stop: Arc<AtomicBool>,
+	) -> Self {
+		StepContext {
+			started,
+			deadline,
+			soft_margin,
+			step,
+			cancel: Arc::new(AtomicBool::new(false)),
+			stop,
+		}
+	}
+
 	/// A context for step 0 of a run starting now, for driving reducers
 	/// directly in tests.
 	#[cfg(test)]
@@ -141,6 +161,16 @@ pub struct Budget {
 /// [`Instant`] cannot overflow.
 pub const MAX_WALL: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
 
+/// Most step events waiting for the harness thread. A reducer this far
+/// ahead of it waits before its next step, so a reducer that returns as fast
+/// as it can holds a bounded amount of memory; whether a step counted was
+/// decided when it returned, so waiting never discards one. The queue is
+/// allocated whole, on the run's clock, so it is kept small.
+pub const STEP_BACKLOG: usize = 1 << 10;
+
+/// Most step events a [`Report`] keeps: the newest ones.
+pub const STEP_HISTORY: usize = 1 << 16;
+
 impl Budget {
 	/// Defaults: 5 s grace, soft margin of 50 ms plus 0.5 % of `wall` (at most
 	/// a quarter of it), tracing on, basis included.
@@ -199,6 +229,7 @@ pub struct Report {
 	pub grace_secs: f64,
 	pub elapsed_secs: f64,
 	pub termination: Termination,
+	/// The newest [`STEP_HISTORY`] steps, in order.
 	pub steps: Vec<StepEvent>,
 	pub counted_steps: u64,
 	/// Verifier output on the final counted snapshot.
@@ -417,7 +448,7 @@ pub fn run<R: Reducer + 'static>(
 	let deadline = started + wall;
 
 	let snapshot: Arc<Mutex<Option<Snapshot>>> = Arc::new(Mutex::new(None));
-	let (tx, rx) = mpsc::channel::<Msg>();
+	let (tx, rx) = mpsc::sync_channel::<Msg>(STEP_BACKLOG);
 	let worker = {
 		let (cancel, stop, snapshot) = (cancel.clone(), stop.clone(), snapshot.clone());
 		move || {
@@ -455,7 +486,7 @@ pub fn run<R: Reducer + 'static>(
 	};
 	thread::spawn(worker);
 
-	let mut steps = Vec::new();
+	let mut steps = VecDeque::new();
 	let mut counted_steps = 0u64;
 	let mut last_trace = None::<Instant>;
 	// Each exit of the loop reports the termination and the instant the run
@@ -494,7 +525,10 @@ pub fn run<R: Reducer + 'static>(
 					}
 				}
 				observer.on_step(&event);
-				steps.push(event);
+				if steps.len() == STEP_HISTORY {
+					steps.pop_front();
+				}
+				steps.push_back(event);
 				if !counted {
 					break (Termination::Overrun, finished_at);
 				}
@@ -539,7 +573,7 @@ pub fn run<R: Reducer + 'static>(
 		grace_secs: grace.as_secs_f64(),
 		elapsed_secs,
 		termination,
-		steps,
+		steps: steps.into(),
 		counted_steps,
 		result,
 		basis: budget.include_basis.then_some(last_good),
@@ -847,6 +881,55 @@ mod tests {
 		// Every step was traced from the newest snapshot or not at all; the
 		// scored basis is the newest snapshot (40 swaps: unchanged).
 		assert_eq!(r.basis.unwrap(), inst.start_basis());
+	}
+
+	/// On its first event, sleeps and then records how many steps the
+	/// reducer had completed by the time it woke up.
+	struct SleepOnce {
+		completed: Arc<AtomicU64>,
+		sleep: Duration,
+		completed_on_waking: Option<u64>,
+	}
+
+	impl Observer for SleepOnce {
+		fn on_step(&mut self, _event: &StepEvent) {
+			if self.completed_on_waking.is_none() {
+				thread::sleep(self.sleep);
+				self.completed_on_waking = Some(self.completed.load(Ordering::SeqCst));
+			}
+		}
+	}
+
+	#[test]
+	fn a_reducer_far_ahead_of_the_harness_thread_waits_for_it() {
+		let inst = instance();
+		let completed = Arc::new(AtomicU64::new(0));
+		let mut b = budget(1_000);
+		b.trace = false;
+		let mut obs = SleepOnce {
+			completed: completed.clone(),
+			sleep: Duration::from_millis(300),
+			completed_on_waking: None,
+		};
+		let r = run(&inst, CountingSwapper(completed), &b, &mut obs);
+		// The step being observed, a full backlog and the step blocked on it.
+		let ahead = obs.completed_on_waking.unwrap();
+		assert!(ahead <= STEP_BACKLOG as u64 + 2, "{ahead}");
+		assert!(r.counted_steps > ahead, "{} after {ahead}", r.counted_steps);
+	}
+
+	#[test]
+	fn the_report_keeps_the_newest_steps() {
+		let inst = instance();
+		let mut b = budget(30_000);
+		b.trace = false;
+		b.max_steps = Some(STEP_HISTORY as u64 + 5);
+		let r = run(&inst, CountingSwapper(Arc::new(AtomicU64::new(0))), &b, &mut NullObserver);
+		assert_eq!(r.termination, Termination::MaxSteps);
+		assert_eq!(r.counted_steps, STEP_HISTORY as u64 + 5);
+		assert_eq!(r.steps.len(), STEP_HISTORY);
+		assert_eq!(r.steps.first().unwrap().step, 5);
+		assert_eq!(r.steps.last().unwrap().step, STEP_HISTORY as u64 + 4);
 	}
 
 	#[test]

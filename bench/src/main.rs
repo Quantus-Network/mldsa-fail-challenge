@@ -1,42 +1,47 @@
-//! Runs the submission under the timed harness. This is the one binary that
-//! links contestant code, so the workflow runs it sandboxed and trusts
-//! nothing it prints: only the snapshots it streams to the trusted sink
-//! before the sink's deadline, re-scored by `runner verify`.
+//! The host of a run. Runs the submission's reducer under the timed harness
+//! in a process of its own, `bench-worker`, the only binary that links
+//! contestant code; the workflow runs that one sandboxed and trusts nothing
+//! it does beyond answering the host's requests (`runner::worker`). The
+//! host streams every counted basis to the trusted sink, which decides what
+//! arrived in time, re-scored by `runner verify`. Contestant code never
+//! shares a process with that stream.
 //!
 //! ```text
-//! bench --seed HEX --secs S --basis OUT|- [--n N --m M] [--snapshot-secs 30]
-//!       [--report FILE] [--events FILE] [--trace]
+//! bench --seed HEX --secs S --basis OUT|- [--n N --m M] [--worker PATH]
+//!       [--snapshot-secs 30] [--report FILE] [--events FILE] [--trace]
 //! ```
 //!
-//! With `--basis -`, every counted basis is written to standard output as a
-//! frame of the snapshot stream (`runner::stream`), starting with the
-//! instance's starting basis; the sink on the other end decides which one
-//! arrived in time. With a path, the file always holds a complete basis: the
-//! starting basis before the reducer runs, then the newest counted basis
-//! (atomically replaced every `--snapshot-secs` and once more at the end).
-//! The clock starts when the process does, before the reducer is
-//! constructed. Exits non-zero unless the final scored basis was delivered.
+//! `--worker` is the worker to start, by default `bench-worker` beside this
+//! binary. With `--basis -`, every counted basis is written to standard
+//! output as a frame of the snapshot stream (`runner::stream`), starting
+//! with the instance's starting basis; the sink on the other end decides
+//! which one arrived in time. With a path, the file always holds a complete
+//! basis: the starting basis before the reducer runs, then the newest
+//! counted basis (atomically replaced every `--snapshot-secs` and once more
+//! at the end). The clock starts when the process does, before the worker
+//! is started. Exits non-zero unless the final scored basis was delivered.
 
 use std::{
 	fs::{self, File},
 	io::{self, BufWriter, Write},
 	path::{Path, PathBuf},
-	process::ExitCode,
+	process::{Child, Command, ExitCode, Stdio},
 	time::{Duration, Instant},
 };
 
 use qp_rusty_crystals_lattice_attack::{
 	harness::{run, Budget, JsonlObserver, Observer, Report, StderrObserver},
-	Basis, Reducer,
+	Basis, Instance, Reducer,
 };
 use runner::{
 	stream::{write_header, write_snapshot},
+	worker::RemoteReducer,
 	write_json, Flags,
 };
 
 const USAGE: &str = "usage:
-  bench --seed HEX --secs S --basis OUT|- [--n N --m M] [--snapshot-secs 30]
-        [--report FILE] [--events FILE] [--trace]";
+  bench --seed HEX --secs S --basis OUT|- [--n N --m M] [--worker PATH]
+        [--snapshot-secs 30] [--report FILE] [--events FILE] [--trace]";
 
 fn main() -> ExitCode {
 	let started = Instant::now();
@@ -49,19 +54,44 @@ fn main() -> ExitCode {
 	}
 }
 
+/// Runs the worker under the harness. The worker is ended once the run is
+/// over; one started through a wrapper this process cannot signal is left to
+/// whoever confines it.
 fn bench(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
-	let report = bench_with(flags, started, reducer)?;
+	let worker = match flags.get("worker") {
+		Some(path) => PathBuf::from(path),
+		None => std::env::current_exe()
+			.map_err(|e| format!("cannot locate bench-worker: {e}"))?
+			.with_file_name("bench-worker"),
+	};
+	let mut child = None::<Child>;
+	let result = bench_with(flags, started, |start| {
+		let mut spawned = Command::new(&worker)
+			.stdin(Stdio::piped())
+			.stdout(Stdio::piped())
+			.spawn()
+			.map_err(|e| format!("{}: {e}", worker.display()))?;
+		let (requests, responses) = (spawned.stdin.take().unwrap(), spawned.stdout.take().unwrap());
+		child = Some(spawned);
+		RemoteReducer::connect(requests, responses, start).map_err(|e| format!("worker: {e}"))
+	});
+	if let Some(mut child) = child {
+		if child.kill().is_ok() {
+			let _ = child.wait();
+		}
+	}
+	let report = result?;
 	Ok(if report.result.is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
-/// Runs the reducer `make` builds under a budget that began at `started`,
-/// delivering snapshots as `--basis` asks. The snapshot writer is opened
-/// before `make` runs, so a stream's header is on the wire before any
-/// contestant code has executed.
+/// Runs the reducer `make` builds from the starting basis under a budget
+/// that began at `started`, delivering snapshots as `--basis` asks. The
+/// snapshot writer is opened before `make` runs, so a stream's header is on
+/// the wire before any worker has been started.
 fn bench_with<R: Reducer + 'static>(
 	flags: &Flags,
 	started: Instant,
-	make: impl FnOnce() -> Result<R, String>,
+	make: impl FnOnce(&Basis) -> Result<R, String>,
 ) -> Result<Report, String> {
 	let secs: f64 = flags.number("secs")?.ok_or("--secs is required")?;
 	let mut budget =
@@ -78,8 +108,8 @@ fn bench_with<R: Reducer + 'static>(
 			Duration::from_secs_f64(flags.number("snapshot-secs")?.unwrap_or(30.0)),
 		),
 	};
-	let reducer = make()?;
-	let instance = flags.instance()?;
+	let instance: Instance = flags.instance()?;
+	let reducer = make(&instance.start_basis())?;
 
 	let mut progress = StderrObserver;
 	let mut events = flags
@@ -102,37 +132,6 @@ fn bench_with<R: Reducer + 'static>(
 	}
 	snapshots.status.map_err(|e| format!("{}: {e}", snapshots.target))?;
 	Ok(report)
-}
-
-/// The contestant's reducer. Only the sandboxed build in benchmark.yml enables
-/// the `submission` feature; any other build of `bench` refuses to run.
-#[cfg(feature = "submission")]
-fn reducer() -> Result<impl qp_rusty_crystals_lattice_attack::Reducer, String> {
-	Ok(submission::reducer())
-}
-
-#[cfg(not(feature = "submission"))]
-fn reducer() -> Result<no_submission::NoSubmission, String> {
-	Err("bench was built without the `submission` feature, so it has no reducer to run".into())
-}
-
-#[cfg(not(feature = "submission"))]
-mod no_submission {
-	use qp_rusty_crystals_lattice_attack::{Basis, Reducer, Step, StepContext};
-
-	/// Uninhabited: stands in for the reducer type so that `bench` still
-	/// compiles, and is linted, without linking the submission.
-	pub enum NoSubmission {}
-
-	impl Reducer for NoSubmission {
-		fn name(&self) -> String {
-			match *self {}
-		}
-
-		fn step(&mut self, _: &mut Basis, _: &StepContext) -> Step {
-			match *self {}
-		}
-	}
 }
 
 /// Delivers every basis the harness hands over. To a file: the newest
@@ -298,7 +297,7 @@ mod tests {
 		];
 		let flags = Flags::parse(args.iter().map(|s| s.to_string()), USAGE).unwrap();
 		let started = Instant::now();
-		let report = bench_with(&flags, started, || {
+		let report = bench_with(&flags, started, |_| {
 			thread::sleep(Duration::from_secs(1));
 			Ok(Swapper)
 		})
