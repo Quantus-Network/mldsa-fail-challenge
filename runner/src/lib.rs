@@ -2,6 +2,7 @@
 //! submission-linked `bench` binary, the snapshot stream between them, and
 //! the trusted sink that ends it. Nothing here depends on contestant code.
 
+pub mod drand;
 pub mod sink;
 pub mod stream;
 
@@ -28,6 +29,23 @@ pub fn digest(bytes: &[u8]) -> String {
 	let mut out = [0u8; 32];
 	shake256_squeeze(&mut out, &mut state);
 	hex::encode(out)
+}
+
+const SEED_DOMAIN: &[u8] = b"mldsa.fail/seed/v1";
+
+/// `SHAKE256(domain ‖ len(randomness) ‖ randomness ‖ len(commit) ‖ commit)`,
+/// lengths as 8 bytes little-endian.
+pub fn derive_seed(randomness: &[u8], commit: &[u8]) -> [u8; 32] {
+	let mut state = Shake256State::default();
+	shake256_absorb(&mut state, SEED_DOMAIN);
+	for bytes in [randomness, commit] {
+		shake256_absorb(&mut state, &(bytes.len() as u64).to_le_bytes());
+		shake256_absorb(&mut state, bytes);
+	}
+	shake256_finalize(&mut state);
+	let mut out = [0u8; 32];
+	shake256_squeeze(&mut out, &mut state);
+	out
 }
 
 /// `--key value` pairs; a flag without a value holds `"true"`.

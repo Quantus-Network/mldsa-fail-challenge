@@ -21,8 +21,14 @@ seed nobody can choose:
 seed = SHAKE256("mldsa.fail/seed/v1" ‖ drand randomness ‖ submission commit)
 ```
 
-The drand beacon round is the latest one when the run starts; the submission
-commit is fixed before the beacon is read. Instances carry no public key and
+The drand beacon round is the latest one of the League of Entropy's default
+chain when the run starts; the submission commit is fixed before the beacon
+is read. The runner checks the round's BLS signature against that chain's
+public key and that the round was scheduled within the last 60 seconds, and
+stops the run otherwise: whoever serves the beacon can at most hand over a
+genuine round from that minute, not choose the seed. The round and its
+randomness are recorded with every run.
+Instances carry no public key and
 no planted secret: the lattice is the one a key-recovery attack reduces,
 minus the public key's target row, so there is nothing to find other than a
 shorter basis. On a real key, with that target appended as one extra row,

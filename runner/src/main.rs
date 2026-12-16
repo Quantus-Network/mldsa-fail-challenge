@@ -2,39 +2,36 @@
 //! crate: contestant code only ever runs inside `bench`.
 //!
 //! ```text
-//! runner seed   --randomness HEX --commit HEX
+//! runner seed   --beacon FILE --commit HEX
 //! runner sink   --seed HEX --secs S --basis OUT --meta OUT.json [--n N --m M]
 //! runner verify --seed HEX --basis FILE --score OUT [--n N --m M]
 //! ```
 //!
-//! `seed` is the pure function the workflow uses to mix a public randomness
-//! beacon with the submission's commit. `sink` reads the snapshot stream
-//! `bench` writes on its standard output and keeps the newest basis that
-//! arrived by its own deadline: it is the only writer of the scored file.
+//! `seed` verifies a drand beacon the workflow fetched (see `runner::drand`)
+//! and mixes its randomness with the submission's commit. `sink` reads the
+//! snapshot stream `bench` writes on its standard output and keeps the newest
+//! basis that arrived by its own deadline: it is the only writer of the
+//! scored file.
 //! `verify` regenerates the instance from the seed and scores that file.
 
 use std::{
 	fs::{self, File},
-	io::{self, Write},
+	io::{self, Read, Write},
 	path::Path,
 	process::ExitCode,
-	time::{Duration, Instant},
+	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use qp_rusty_crystals_dilithium::fips202::{
-	shake256_absorb, shake256_finalize, shake256_squeeze, Shake256State,
-};
 use qp_rusty_crystals_lattice_attack::{verify::verify, Basis};
 use runner::{
-	digest,
+	derive_seed, digest,
+	drand::{self, DEFAULT_CHAIN, MAX_BEACON_BYTES},
 	sink::{collect, Ended, Options, START_WITHIN},
 	write_json, Flags,
 };
 
-const SEED_DOMAIN: &[u8] = b"mldsa.fail/seed/v1";
-
 const USAGE: &str = "usage:
-  runner seed   --randomness HEX --commit HEX
+  runner seed   --beacon FILE --commit HEX
   runner sink   --seed HEX --secs S --basis OUT --meta OUT.json [--n N --m M]
   runner verify --seed HEX --basis FILE --score OUT [--n N --m M]";
 
@@ -57,20 +54,31 @@ fn main() -> ExitCode {
 	}
 }
 
-/// `SHAKE256(domain ‖ len(randomness) ‖ randomness ‖ len(commit) ‖ commit)`,
-/// 32 bytes, printed as hex.
+/// Verifies the drand round in `--beacon` against the pinned chain and the
+/// clock, then prints `{"round", "randomness", "seed"}` as JSON, the seed
+/// being `runner::derive_seed(randomness, commit)`. Prints nothing on
+/// standard output unless the beacon verifies.
 fn seed(flags: &Flags) -> Result<ExitCode, String> {
-	let mut state = Shake256State::default();
-	shake256_absorb(&mut state, SEED_DOMAIN);
-	for key in ["randomness", "commit"] {
-		let bytes = flags.hex(key)?;
-		shake256_absorb(&mut state, &(bytes.len() as u64).to_le_bytes());
-		shake256_absorb(&mut state, &bytes);
-	}
-	shake256_finalize(&mut state);
-	let mut out = [0u8; 32];
-	shake256_squeeze(&mut out, &mut state);
-	println!("{}", hex::encode(out));
+	let path = flags.required("beacon")?;
+	let commit = flags.hex("commit")?;
+	let mut bytes = Vec::new();
+	File::open(path)
+		.and_then(|f| f.take(MAX_BEACON_BYTES as u64 + 1).read_to_end(&mut bytes))
+		.map_err(|e| format!("{path}: {e}"))?;
+	let now = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map_err(|e| format!("clock: {e}"))?
+		.as_secs();
+	let beacon = drand::verify(&DEFAULT_CHAIN, &bytes, now).map_err(|e| e.to_string())?;
+	let seed = derive_seed(&beacon.randomness, &commit);
+	println!(
+		"{}",
+		serde_json::json!({
+			"round": beacon.round,
+			"randomness": hex::encode(beacon.randomness),
+			"seed": hex::encode(seed),
+		})
+	);
 	Ok(ExitCode::SUCCESS)
 }
 
