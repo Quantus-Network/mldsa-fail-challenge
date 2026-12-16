@@ -37,9 +37,10 @@ keep it true when changing anything it describes.
 ## Working rules
 
 - Trust boundary first. Contestant code runs only in `bench-worker`, as
-  the `contestant` user, with no network, in a process that holds nothing
-  of the run but its pipes to the host. Nothing else builds it:
-  `bench-worker` links `submission` only under its `submission` feature,
+  the `contestant` user, with no network, in a cgroup with process and
+  memory limits, with the toolchain outside `$HOME`, in a process that
+  holds nothing of the run but its pipes to the host. Nothing else builds
+  it: `bench-worker` links `submission` only under its `submission` feature,
   which only `benchmark.yml` enables. Never enable that feature, or pass
   `--all-features`, anywhere else: scripts, CI, or editor settings (leave
   rust-analyzer's `cargo.features` at its default, never `"all"`). Keep
@@ -66,8 +67,10 @@ keep it true when changing anything it describes.
   (the reducer's name and what `report.json` carries of it,
   `SUBMISSION.toml`, PR title): typed and bounded in `publish.py`, strict
   JSON out. Contestant stdout is the reply pipe and reaches only the host;
-  its stderr reaches the job log only inside `::stop-commands::` markers.
-  The sandbox never sees `.git`, the seed or a token.
+  its stderr is the host's, which goes through a FIFO that keeps only the
+  first `SANDBOX_LOG_MAX_BYTES`, and reaches the job log only inside
+  `::stop-commands::` markers. The sandbox never sees `.git`, the seed or
+  a token.
 - `intake` and the `publish` job run from `main` with write access
   (`pull_request_target`; `publish` is a job of `benchmark`, which intake
   always dispatches on `main`). They must never check out, build or execute
