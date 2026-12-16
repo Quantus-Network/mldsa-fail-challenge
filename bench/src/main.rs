@@ -287,7 +287,7 @@ mod tests {
 			"--seed",
 			&"ab".repeat(32),
 			"--secs",
-			"0.3",
+			"1.2",
 			"--n",
 			"8",
 			"--m",
@@ -296,15 +296,20 @@ mod tests {
 			out.to_str().unwrap(),
 		];
 		let flags = Flags::parse(args.iter().map(|s| s.to_string()), USAGE).unwrap();
-		// Constructing the reducer uses the whole budget, so no step runs.
-		let report = bench_with(&flags, Instant::now(), |_| {
-			thread::sleep(Duration::from_millis(300));
+		let started = Instant::now();
+		let report = bench_with(&flags, started, |_| {
+			thread::sleep(Duration::from_secs(1));
 			Ok(Swapper)
 		})
 		.unwrap();
+		let took = started.elapsed();
 		assert_eq!(report.termination, Termination::Deadline);
-		assert_eq!(report.counted_steps, 0);
-		assert!(report.elapsed_secs >= 0.3, "{}", report.elapsed_secs);
+		// The 1 s sleep counts against the 1.2 s budget, so the harness clock
+		// reaches the deadline. Writing the basis can take a few hundred
+		// milliseconds after that; a clock started after construction would
+		// add the sleep again and run past 2 s.
+		assert!(report.elapsed_secs >= 1.0, "{}", report.elapsed_secs);
+		assert!(took < Duration::from_secs(2), "{took:?}");
 		assert!(out.is_file());
 		fs::remove_file(out).unwrap();
 	}
