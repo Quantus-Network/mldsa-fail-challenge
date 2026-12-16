@@ -10,11 +10,13 @@
 //! ```
 //!
 //! This is the lattice a key-recovery attack reduces, minus the public key's
-//! target `t`: appending `t` as one more row would make `(s1, t0 − s2, −1)`
-//! an unusually short vector, and appending the encoding `t1·2^D` of a
-//! uniform `t1` made `(0, t1, −1023)` one, since `q = 1023·2^D + 1`. Without
-//! a target there is no vector shorter than the Gaussian heuristic to find,
-//! and the task is pure basis reduction.
+//! target: appending `t = A·s1 + s2` as one more row would make
+//! `(s1, −s2, −1)` an unusually short vector; a public key carries only
+//! `t1`, and appending its encoding `t1·2^D` makes `(s1, t0 − s2, −1)` one.
+//! Appending the encoding of a *uniform* `t1` made `(0, t1, −1023)` short in
+//! every instance, since `q = 1023·2^D + 1`. Without a target, and with
+//! `n = m` as in the challenge, there is no vector shorter than the Gaussian
+//! heuristic to find, and the task is pure basis reduction.
 
 use core::fmt;
 use std::str::FromStr;
@@ -519,20 +521,24 @@ mod tests {
 			v.iter().flat_map(|p| p.coeffs().iter().map(|&c| c as i64)).collect()
 		};
 		let (s1, s2, t0, t1) = (flat(&s1.vec), flat(&s2.vec), flat(&t0.vec), flat(&t1.vec));
-		for j in 0..m {
+		let holds = |a_row: &[i64], j: usize| -> bool {
 			let lhs: i128 =
-				a[j].iter().zip(&s1).map(|(&a, &s)| a as i128 * s as i128).sum::<i128>() +
+				a_row.iter().zip(&s1).map(|(&a, &s)| a as i128 * s as i128).sum::<i128>() +
 					s2[j] as i128;
 			let rhs = ((t1[j] << params::D) + t0[j]) as i128;
-			assert_eq!((lhs - rhs).rem_euclid(Q as i128), 0, "{variant}: row {j}");
+			(lhs - rhs).rem_euclid(Q as i128) == 0
+		};
+		for (j, a_row) in a.iter().enumerate() {
+			assert!(holds(a_row, j), "{variant}: row {j}");
 		}
-		// The check has teeth: a different secret fails it.
-		let j = (0..m).find(|&j| a[j][0] != 0).expect("some row has a nonzero first entry");
-		let lhs: i128 = a[j].iter().zip(&s1).map(|(&a, &s)| a as i128 * s as i128).sum::<i128>() +
-			a[j][0] as i128 +
-			s2[j] as i128;
-		let rhs = ((t1[j] << params::D) + t0[j]) as i128;
-		assert_ne!((lhs - rhs).rem_euclid(Q as i128), 0);
+		// The check has teeth: `A` expanded from another `rho` fails it.
+		let mut other_rho = rho;
+		other_rho[0] ^= 1;
+		let other = expand_submatrix(&other_rho, n, m);
+		assert!(
+			(0..m).any(|j| !holds(&other[j], j)),
+			"{variant}: a different rho satisfied the key equation"
+		);
 	}
 
 	#[test]

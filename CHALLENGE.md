@@ -40,8 +40,11 @@ Gram–Schmidt profile from the exact integer Gram matrix with big-integer
 Cholesky, certified to within 10⁻⁶ nats.
 
 - **`score_bits`** `= (P(B₀) − P(B)) / ln 2`, the decrease in log-potential
-  from the starting basis. This is the ranking metric: every LLL swap and
-  every BKZ insertion decreases it.
+  from the starting basis. This is the ranking metric. Every LLL swap
+  decreases it. A BKZ insertion lowers the front of its block but can raise
+  the potential elsewhere in the block, so a single tour can give back a
+  fraction of a bit; the sink scores the newest basis it received, not the
+  best one.
 - **`β_eff`** is the headline number. It is the block size at which an
   idealised BKZ (Z-shaped profile on a q-ary lattice, GSA slope from the
   root Hermite factor) would reach the same log-potential. It is a monotone
@@ -146,7 +149,7 @@ attempt does not change what was recorded for that run.
 Runs recorded under records schema 1 measured the budget differently: the
 clock started after the reducer was constructed and the basis was taken from
 the sandbox 15 s after the deadline. They are not comparable with runs
-recorded under schema 2 and are never the standing record.
+recorded under any later schema and are never the standing record.
 
 Runs recorded under records schema 2 reduced a lattice of dimension 2049
 that carried a target row `(0, t1·2¹³, 1)` with `t1` uniform in

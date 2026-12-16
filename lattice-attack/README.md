@@ -51,8 +51,9 @@ trapdoor for. We get that by deriving the instance from a public seed in the
 Fiat–Shamir style: `A` is expanded from a hash of the seed using ML-DSA's own
 `ExpandA` routine, and that is the whole instance. The lattice is the q-ary
 lattice of `A`, which is what a key-recovery attack reduces; the attack
-additionally appends the public key's `t` as one more row, so that the
-secret `(s1, t0 − s2, −1)` becomes an unusually short vector. There is no
+additionally appends the public key's `t1·2¹³` (the part of `t = A·s1 + s2`
+a public key carries) as one more row, so that the secret
+`(s1, t0 − s2, −1)` becomes an unusually short vector. There is no
 `t` here, so there is no secret to leak and no planted short vector to find,
 which is why the score is based on the quality of the whole basis rather
 than on "did you find the key". An earlier version of this crate did append
@@ -326,9 +327,9 @@ a better one:
 
 With those, LLL completes at `d = 400` in about 90 s and at `d = 800` in a
 few minutes; at `d = 2048` LLL alone would take hours, so a timed run returns
-a partially reduced basis (a 25-minute run scores about 78 000 bits), and
-the `f64` Gram–Schmidt data loses accuracy in the tail of the basis, so
-reduction there is less efficient (the basis stays valid and verifiable).
+a partially reduced basis, and the `f64` Gram–Schmidt data loses accuracy in
+the tail of the basis, so reduction there is less efficient (the basis stays
+valid and verifiable).
 
 ## What this crate does not do
 
