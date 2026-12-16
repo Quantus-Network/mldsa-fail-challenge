@@ -288,7 +288,7 @@ mod tests {
 			"--seed",
 			&"ab".repeat(32),
 			"--secs",
-			"0.3",
+			"1.2",
 			"--n",
 			"8",
 			"--m",
@@ -299,14 +299,18 @@ mod tests {
 		let flags = Flags::parse(args.iter().map(|s| s.to_string()), USAGE).unwrap();
 		let started = Instant::now();
 		let report = bench_with(&flags, started, || {
-			thread::sleep(Duration::from_millis(200));
+			thread::sleep(Duration::from_secs(1));
 			Ok(Swapper)
 		})
 		.unwrap();
 		let took = started.elapsed();
-		assert!(took < Duration::from_millis(450), "{took:?}");
 		assert_eq!(report.termination, Termination::Deadline);
-		assert!(report.elapsed_secs >= 0.25, "{}", report.elapsed_secs);
+		// The 1 s sleep counts against the 1.2 s budget, so the harness clock
+		// reaches the deadline. Writing the basis can take a few hundred
+		// milliseconds after that; a clock started after construction would
+		// add the sleep again and run past 2 s.
+		assert!(report.elapsed_secs >= 1.0, "{}", report.elapsed_secs);
+		assert!(took < Duration::from_secs(2), "{took:?}");
 		assert!(out.is_file());
 		fs::remove_file(out).unwrap();
 	}
