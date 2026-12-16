@@ -689,7 +689,7 @@ mod tests {
 	#[test]
 	fn required_bits_grow_linearly_with_dimension_and_eta() {
 		let small = required_bits(100, 0.5, 23.0, 0.0);
-		let large = required_bits(2049, 0.5, 23.0, 0.0);
+		let large = required_bits(2048, 0.5, 23.0, 0.0);
 		assert!(large > small + 2200 && large < small + 2400, "{small} {large}");
 		assert!(required_bits(100, 17.0, 23.0, 0.0) > required_bits(100, 0.5, 23.0, 0.0) + 600);
 		assert_eq!(required_bits(100, f64::INFINITY, 0.0, 0.0), u32::MAX);

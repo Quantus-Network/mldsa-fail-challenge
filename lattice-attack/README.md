@@ -1,16 +1,17 @@
 # Lattice reduction challenge for ML-DSA
 
 This crate defines a time-boxed lattice-reduction challenge against the
-ML-DSA (Dilithium) key-recovery lattice, and the verifier that scores it. It
+q-ary lattice of an ML-DSA (Dilithium) public matrix, and the verifier that
+scores it. It
 is written so that a challenge host (e.g. Yukon) can run submissions and
 publish verified scores without needing to trust the submitter or understand
 lattice cryptography in depth.
 
 The crate ships three things:
 
-1. A deterministic **instance generator**: a public seed turns into a lattice
-   problem shaped exactly like the one an attacker faces when trying to recover
-   an ML-DSA secret key from a public key.
+1. A deterministic **instance generator**: a public seed turns into the
+   lattice an attacker reduces when trying to recover an ML-DSA secret key
+   from a public key, minus the public key itself.
 2. A **verifier** that, given an instance and a submitted result, decides
    whether the result is legitimate and computes its score.
 3. A **harness** that runs a submitted algorithm for a fixed wall-clock budget
@@ -43,19 +44,21 @@ out. That is the abstraction this crate is built around.
 
 ## Instances
 
-### Why the secret cannot be planted
+### Why there is no secret
 
 A challenge host wants instances that nobody, including the host, has a
 trapdoor for. We get that by deriving the instance from a public seed in the
 Fiat–Shamir style: `A` is expanded from a hash of the seed using ML-DSA's own
-`ExpandA` routine, and `t` is sampled uniformly at random from another hash of
-the seed. Because `t` is uniform rather than computed from a secret, there is
-no secret to leak. Under the Module-LWE assumption such an instance is
-indistinguishable from a real public key's lattice, so an algorithm's
-performance on it is representative of its performance on a real key. The one
-difference is that there is no planted short vector to find, which is why the
-score is based on the quality of the whole basis rather than on "did you find
-the key".
+`ExpandA` routine, and that is the whole instance. The lattice is the q-ary
+lattice of `A`, which is what a key-recovery attack reduces; the attack
+additionally appends the public key's `t` as one more row, so that the
+secret `(s1, t0 − s2, −1)` becomes an unusually short vector. There is no
+`t` here, so there is no secret to leak and no planted short vector to find,
+which is why the score is based on the quality of the whole basis rather
+than on "did you find the key". An earlier version of this crate did append
+a row `(0, t1·2¹³, 1)` with `t1` uniform, mirroring the public-key
+encoding; since `q = 1023·2¹³ + 1`, that made `(0, t1, −1023)` a short
+vector of every instance, which is why the row is gone.
 
 ### Parameters
 
@@ -68,9 +71,9 @@ An instance is identified by:
 | `n`       | number of secret coordinates used (columns of `A`), `1 ≤ n ≤ 256·l`.    |
 | `m`       | number of equations used (rows of `A`), `1 ≤ m ≤ 256·k`.                |
 
-The lattice has dimension `d = n + m + 1`. With `n = 256·l` and `m = 256·k`
-the instance is exactly the full key-recovery lattice of that parameter set
-(`d = 2049` for ML-DSA-44). Smaller `n, m` give a ladder of easier instances
+The lattice has dimension `d = n + m`. With `n = 256·l` and `m = 256·k`
+the instance is the q-ary lattice of that parameter set's full public matrix
+(`d = 2048` for ML-DSA-44). Smaller `n, m` give a ladder of easier instances
 with identical structure, which is what a leaderboard will mostly live on. The
 instance id is a hash of all four fields.
 
@@ -92,21 +95,19 @@ derived from existing leaderboard state is not sufficient.
 Every run starts from the same canonical basis of the lattice
 
 ```
-L = { (x, y, w) ∈ Z^n × Z^m × Z : y ≡ x·Aᵀ + w·b (mod q) }
+L = { (x, y) ∈ Z^n × Z^m : y ≡ x·Aᵀ (mod q) }
 ```
 
 written as rows
 
 ```
-[ 0    q·I_m   0 ]      m rows
-[ I_n  Aᵀ      0 ]      n rows
-[ 0    bᵀ      1 ]      1 row
+[ 0    q·I_m ]      m rows
+[ I_n  Aᵀ    ]      n rows
 ```
 
-where `b = t1 · 2¹³` mirrors the public-key encoding of `t`. For a real key
-the vector `(s1, t0 − s2, −1)` lies in this lattice and is far shorter than
-anything else, which is what makes the embedding an attack. The construction
-is tested against real ML-DSA keypairs for all three parameter sets.
+`A` is expanded exactly as ML-DSA does it, which is tested against real
+ML-DSA keypairs for all three parameter sets through the key equation
+`A·s1 + s2 ≡ t (mod q)`.
 
 ## Scoring
 
@@ -159,8 +160,8 @@ verifier accepts iff all of the following hold:
    The starting basis has entries of size `q ≈ 2²³`; the bound exists only to
    keep the arithmetic below exact and is far above anything a reduction
    algorithm produces.
-2. **Every row lies in the lattice.** For a row `(x, y, w)` this is the
-   congruence `y ≡ x·Aᵀ + w·b (mod q)`, checked exactly with integers. No
+2. **Every row lies in the lattice.** For a row `(x, y)` this is the
+   congruence `y ≡ x·Aᵀ (mod q)`, checked exactly with integers. No
    matrix inversion is needed because the lattice is defined by that
    congruence.
 3. **Generates the whole lattice.** Rows in the lattice can still span a
@@ -184,7 +185,7 @@ verifier accepts iff all of the following hold:
    so before factoring, the verifier size-reduces the rows itself with exact
    integer row operations (which leave every Gram–Schmidt length unchanged).
    For a size-reduced basis the bound needs about `1.2·d` fractional bits
-   (≈ 2 500 at `d = 2049`); if the bound does not hold at the precision used,
+   (≈ 2 500 at `d = 2048`); if the bound does not hold at the precision used,
    the precision is raised and the factorisation repeated. Any basis for
    which this cannot be made to work is rejected as "unverifiable" rather
    than scored. The log-volume from the certified profile must also agree
@@ -299,8 +300,8 @@ cargo run --release -p qp-rusty-crystals-lattice-attack --example bkz_demo -- --
 
 Costs to plan around: verification is `O(d³)` big-integer work at a
 precision proportional to `d`, parallelised across cores. On a 10-core
-laptop it takes about 1.5 s at `d = 401`, 5 s at `d = 801` and about a
-minute at the full ML-DSA-44 dimension (`d = 2049`), and holds the `d × d`
+laptop it takes about 1.5 s at `d = 400`, 5 s at `d = 800` and about a
+minute at the full ML-DSA-44 dimension (`d = 2048`), and holds the `d × d`
 big-integer factor in memory (a few hundred MB at full size). A submission
 that is far from size-reduced costs a few extra factorisations while the
 verifier reduces it. The per-step `f64` trace is `O(d³)` in
@@ -323,8 +324,8 @@ a better one:
   for the duration of its size reduction when an `i64` operation would
   overflow. This is the same reason fplll keeps rows in GMP integers.
 
-With those, LLL completes at `d = 401` in about 90 s and at `d = 801` in a
-few minutes; at `d = 2049` LLL alone would take hours, so a timed run returns
+With those, LLL completes at `d = 400` in about 90 s and at `d = 800` in a
+few minutes; at `d = 2048` LLL alone would take hours, so a timed run returns
 a partially reduced basis (a 25-minute run scores about 78 000 bits), and
 the `f64` Gram–Schmidt data loses accuracy in the tail of the basis, so
 reduction there is less efficient (the basis stays valid and verifiable).
@@ -343,7 +344,7 @@ reduction there is less efficient (the basis stays valid and verifiable).
 
 | module            | contents                                                      |
 |-------------------|---------------------------------------------------------------|
-| `instance`        | `Variant`, `Instance`, Fiat–Shamir generation, real-key import, starting basis |
+| `instance`        | `Variant`, `Instance`, Fiat–Shamir generation, starting basis |
 | `basis`           | `Basis` (rows of `i64`) and serialization                     |
 | `gso`             | Gram–Schmidt profiles: fast `f64` Householder (for traces) and the certified fixed-point big-integer Cholesky of the exact Gram matrix with verifier-side size reduction |
 | `modp`            | Montgomery arithmetic and determinants modulo 62-bit primes, for the exact lattice-index check |
@@ -353,14 +354,15 @@ reduction there is less efficient (the basis stays valid and verifiable).
 | `reducers::lll`   | floating-point LLL and the `Lll` reducer                      |
 | `reducers::bkz`   | enumeration, unimodular insertion, tours, `ProgressiveBkz`    |
 | `examples/bkz_demo` | runs the reference reducer on a seeded instance, writes a report, re-verifies one |
-| `tests/full_size` | opt-in (`--ignored`) checks at `d = 401` and the full ML-DSA-44 dimension |
+| `tests/full_size` | opt-in (`--ignored`) checks at `d = 400` and the full ML-DSA-44 dimension |
 
 ## Tests as proof of the criteria
 
 - Generation is deterministic in the seed and different across seeds.
-- The starting basis built from a real ML-DSA-44/65/87 keypair contains the
-  secret vector `(s1, t0 − s2, −1)`, confirming the embedding matches the
-  real scheme (including the NTT-domain convention of `ExpandA`).
+- The matrix `A` expanded from a real ML-DSA-44/65/87 keypair's `ρ`
+  satisfies the key equation `A·s1 + s2 ≡ t1·2¹³ + t0 (mod q)`, confirming
+  the expansion matches the real scheme (including the NTT-domain convention
+  of `ExpandA`, the Montgomery scaling and the negacyclic sign pattern).
 - The verifier accepts the starting basis with score 0, accepts row
   permutations and any LLL/BKZ output, gives the same score for a reduced
   basis and for the same basis rewritten with large multiples of earlier
@@ -369,8 +371,9 @@ reduction there is less efficient (the basis stays valid and verifiable).
   a basis for a different seed, wrong dimensions, and oversized entries.
 - Enumeration matches brute force on small lattices; LLL output satisfies the
   LLL conditions.
-- On a fixed small instance the score is non-decreasing across BKZ steps and a
-  larger budget never scores lower.
+- On a fixed small instance the score climbs over a progressive BKZ run (a
+  single tour can give back a fraction of a bit) and a larger budget never
+  scores lower.
 - A reducer that overruns the deadline is scored on its last in-time
   snapshot; a reducer that never returns is terminated by the watchdog
   without affecting other runs sharing its budget; a slow observer does not

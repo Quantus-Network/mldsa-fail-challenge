@@ -67,5 +67,5 @@ fn an_oversized_length_is_refused_before_reading_the_body() {
 fn max_frame_len_bounds_any_basis_of_the_dimension() {
 	let worst = Basis::new(vec![vec![i64::MIN; 3]; 3]);
 	assert!(binary(&worst).len() <= max_frame_len(3));
-	assert!(max_frame_len(2049) < 1 << 31);
+	assert!(max_frame_len(2048) < 1 << 31);
 }

@@ -1,24 +1,27 @@
-//! Challenge instances: the ML-DSA key-recovery lattice without a planted key.
+//! Challenge instances: the q-ary lattice of an ML-DSA public matrix, with
+//! no key behind it.
 //!
-//! An instance is `(A, b)` with `A` an `m × n` integer matrix cut from the
-//! negacyclic expansion of ML-DSA's `ExpandA(rho)` and `b` an `m`-vector in
-//! the public-key encoding `t1 · 2^D`. The lattice is
+//! An instance is an `m × n` integer matrix `A` cut from the negacyclic
+//! expansion of ML-DSA's `ExpandA(rho)`, with `rho` derived from a public
+//! seed. The lattice is
 //!
 //! ```text
-//! L = { (x, y, w) ∈ Z^n × Z^m × Z : y ≡ x·Aᵀ + w·b (mod q) }
+//! L = { (x, y) ∈ Z^n × Z^m : y ≡ x·Aᵀ (mod q) }
 //! ```
 //!
-//! For a real public key, `(s1, t0 − s2, −1)` is an unusually short vector of
-//! `L`. For a Fiat–Shamir instance `b` is uniform, so no such vector is known
-//! to exist and the task is pure basis reduction.
+//! This is the lattice a key-recovery attack reduces, minus the public key's
+//! target `t`: appending `t` as one more row would make `(s1, t0 − s2, −1)`
+//! an unusually short vector, and appending the encoding `t1·2^D` of a
+//! uniform `t1` made `(0, t1, −1023)` one, since `q = 1023·2^D + 1`. Without
+//! a target there is no vector shorter than the Gaussian heuristic to find,
+//! and the task is pure basis reduction.
 
 use core::fmt;
 use std::str::FromStr;
 
 use qp_rusty_crystals_dilithium::{
-	fips202, ml_dsa_44, ml_dsa_65, ml_dsa_87, packing, params,
+	fips202, params,
 	poly::{self, Poly},
-	polyvec::Polyvec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,14 +31,11 @@ use crate::basis::Basis;
 pub const Q: i64 = params::Q as i64;
 /// Ring dimension (degree of `x^N + 1`).
 pub const RING_DIM: usize = params::N as usize;
-/// Bits dropped from `t` in the public key (`t = t1·2^D + t0`).
-pub const DROPPED_BITS: u32 = params::D as u32;
-/// Bit width of each `t1` coefficient in the public key.
-const T1_BITS: u32 = 10;
 
 const RHO_DOMAIN: &[u8] = b"qp-lattice-attack/rho/v1";
-const T1_DOMAIN: &[u8] = b"qp-lattice-attack/t1/v1";
-const ID_DOMAIN: &[u8] = b"qp-lattice-attack/id/v1";
+/// Bumped from `v1` when the embedding row `(0, t1·2^D, 1)` was dropped:
+/// a `v1` id named a lattice of dimension `n + m + 1`.
+const ID_DOMAIN: &[u8] = b"qp-lattice-attack/id/v2";
 
 /// FIPS 204 parameter set. Fixes `q`, the ring dimension and the `k × l`
 /// shape of `A`.
@@ -86,14 +86,6 @@ impl Variant {
 		self.k() * RING_DIM
 	}
 
-	pub fn public_key_bytes(self) -> usize {
-		match self {
-			Variant::MlDsa44 => ml_dsa_44::PUBLICKEYBYTES,
-			Variant::MlDsa65 => ml_dsa_65::PUBLICKEYBYTES,
-			Variant::MlDsa87 => ml_dsa_87::PUBLICKEYBYTES,
-		}
-	}
-
 	fn tag(self) -> u8 {
 		match self {
 			Variant::MlDsa44 => 44,
@@ -132,11 +124,6 @@ pub enum InstanceError {
 		max_n: usize,
 		max_m: usize,
 	},
-	/// Public key length does not match the variant.
-	BadPublicKeyLength {
-		expected: usize,
-		actual: usize,
-	},
 }
 
 impl fmt::Display for InstanceError {
@@ -147,47 +134,43 @@ impl fmt::Display for InstanceError {
 				f,
 				"instance dimensions n={n}, m={m} out of range (1..={max_n}, 1..={max_m})"
 			),
-			InstanceError::BadPublicKeyLength { expected, actual } =>
-				write!(f, "public key has {actual} bytes, expected {expected}"),
 		}
 	}
 }
 
 impl std::error::Error for InstanceError {}
 
-/// Serializable identity of an instance, enough to regenerate it (for seeded
-/// instances) and to recognise it (for all instances).
+/// Serializable identity of an instance, enough to regenerate it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceDescriptor {
-	/// Hex of the content hash over `(variant, n, m, rho, b)`.
+	/// Hex of the content hash over `(variant, n, m, rho)`.
 	pub id: String,
 	pub variant: Variant,
-	/// Hex seed for Fiat–Shamir instances; absent for imported public keys.
-	pub seed: Option<String>,
+	/// Hex seed the instance was generated from.
+	pub seed: String,
 	pub n: usize,
 	pub m: usize,
-	/// Lattice dimension `n + m + 1`.
+	/// Lattice dimension `n + m`.
 	pub dim: usize,
 }
 
-/// A challenge lattice `(A, b)` together with its provenance.
+/// A challenge lattice together with its provenance.
 #[derive(Clone, Debug)]
 pub struct Instance {
 	variant: Variant,
-	seed: Option<[u8; 32]>,
+	seed: [u8; 32],
 	rho: [u8; params::SEEDBYTES],
 	n: usize,
 	m: usize,
 	/// `m` rows of `n` entries in `[0, q)`.
 	a: Vec<Vec<i64>>,
-	/// `m` entries in `[0, q)`.
-	b: Vec<i64>,
 	id: [u8; 32],
 }
 
 impl Instance {
-	/// Fiat–Shamir instance: `rho` and `t1` are both derived from `seed`, so
-	/// nobody knows a short vector.
+	/// Fiat–Shamir instance: `rho` is derived from `seed`, so `A` is as
+	/// uniform as ML-DSA's own `ExpandA` makes it and nobody knows anything
+	/// about the lattice beyond `A`.
 	pub fn generate(
 		variant: Variant,
 		seed: [u8; 32],
@@ -203,81 +186,24 @@ impl Instance {
 		input.extend_from_slice(&seed);
 		fips202::shake256(&mut rho, &input);
 
-		let mut t1_input = Vec::with_capacity(T1_DOMAIN.len() + 1 + seed.len());
-		t1_input.extend_from_slice(T1_DOMAIN);
-		t1_input.push(variant.tag());
-		t1_input.extend_from_slice(&seed);
-		// Sample the whole `t1` so that an instance with fewer rows is a
-		// prefix of the full one.
-		let mut stream = vec![0u8; 2 * variant.max_m()];
-		fips202::shake256(&mut stream, &t1_input);
-		let b = stream
-			.chunks_exact(2)
-			.take(m)
-			.map(|c| {
-				((u16::from_le_bytes([c[0], c[1]]) & ((1 << T1_BITS) - 1)) as i64) << DROPPED_BITS
-			})
-			.collect();
-
-		Ok(Self::assemble(variant, Some(seed), rho, n, m, b))
-	}
-
-	/// Full-dimension Fiat–Shamir instance (`n = 256·l`, `m = 256·k`).
-	pub fn full(variant: Variant, seed: [u8; 32]) -> Self {
-		Self::generate(variant, seed, variant.max_n(), variant.max_m())
-			.expect("full dimensions are always valid")
-	}
-
-	/// The key-recovery lattice of a real ML-DSA public key, restricted to
-	/// the first `n` secret coordinates and `m` equations.
-	pub fn from_public_key(
-		variant: Variant,
-		pk: &[u8],
-		n: usize,
-		m: usize,
-	) -> Result<Self, InstanceError> {
-		check_dims(variant, n, m)?;
-		if pk.len() != variant.public_key_bytes() {
-			return Err(InstanceError::BadPublicKeyLength {
-				expected: variant.public_key_bytes(),
-				actual: pk.len(),
-			});
-		}
-		let (rho, t1) = match variant {
-			Variant::MlDsa44 =>
-				unpack_t1::<{ params::ml_dsa_44::K }, { ml_dsa_44::PUBLICKEYBYTES }>(pk),
-			Variant::MlDsa65 =>
-				unpack_t1::<{ params::ml_dsa_65::K }, { ml_dsa_65::PUBLICKEYBYTES }>(pk),
-			Variant::MlDsa87 =>
-				unpack_t1::<{ params::ml_dsa_87::K }, { ml_dsa_87::PUBLICKEYBYTES }>(pk),
-		};
-		let b = t1.into_iter().take(m).map(|c| c << DROPPED_BITS).collect();
-		Ok(Self::assemble(variant, None, rho, n, m, b))
-	}
-
-	fn assemble(
-		variant: Variant,
-		seed: Option<[u8; 32]>,
-		rho: [u8; params::SEEDBYTES],
-		n: usize,
-		m: usize,
-		b: Vec<i64>,
-	) -> Self {
 		let a = expand_submatrix(&rho, n, m);
 
-		let mut id_input = Vec::with_capacity(ID_DOMAIN.len() + 1 + 16 + rho.len() + 8 * m);
+		let mut id_input = Vec::with_capacity(ID_DOMAIN.len() + 1 + 16 + rho.len());
 		id_input.extend_from_slice(ID_DOMAIN);
 		id_input.push(variant.tag());
 		id_input.extend_from_slice(&(n as u64).to_le_bytes());
 		id_input.extend_from_slice(&(m as u64).to_le_bytes());
 		id_input.extend_from_slice(&rho);
-		for &x in &b {
-			id_input.extend_from_slice(&x.to_le_bytes());
-		}
 		let mut id = [0u8; 32];
 		fips202::shake256(&mut id, &id_input);
 
-		Instance { variant, seed, rho, n, m, a, b, id }
+		Ok(Instance { variant, seed, rho, n, m, a, id })
+	}
+
+	/// Full-dimension instance (`n = 256·l`, `m = 256·k`).
+	pub fn full(variant: Variant, seed: [u8; 32]) -> Self {
+		Self::generate(variant, seed, variant.max_n(), variant.max_m())
+			.expect("full dimensions are always valid")
 	}
 
 	pub fn variant(&self) -> Variant {
@@ -294,13 +220,13 @@ impl Instance {
 		self.m
 	}
 
-	/// Lattice dimension `n + m + 1`.
+	/// Lattice dimension `n + m`.
 	pub fn dim(&self) -> usize {
-		self.n + self.m + 1
+		self.n + self.m
 	}
 
-	pub fn seed(&self) -> Option<&[u8; 32]> {
-		self.seed.as_ref()
+	pub fn seed(&self) -> &[u8; 32] {
+		&self.seed
 	}
 
 	pub fn rho(&self) -> &[u8; params::SEEDBYTES] {
@@ -321,25 +247,19 @@ impl Instance {
 		&self.a[j]
 	}
 
-	/// Target vector `b` (`m` entries in `[0, q)`).
-	pub fn b(&self) -> &[i64] {
-		&self.b
-	}
-
 	pub fn descriptor(&self) -> InstanceDescriptor {
 		InstanceDescriptor {
 			id: self.id_hex(),
 			variant: self.variant,
-			seed: self.seed.map(hex::encode),
+			seed: hex::encode(self.seed),
 			n: self.n,
 			m: self.m,
 			dim: self.dim(),
 		}
 	}
 
-	/// Canonical starting basis, rows ordered `q`-rows, identity/`Aᵀ` rows,
-	/// then the `b` row. Its Gram–Schmidt profile is `q` (m times) followed by
-	/// `1` (n + 1 times).
+	/// Canonical starting basis: the `q`-rows, then the identity/`Aᵀ` rows.
+	/// Its Gram–Schmidt profile is `q` (m times) followed by `1` (n times).
 	pub fn start_basis(&self) -> Basis {
 		let d = self.dim();
 		let mut rows = Vec::with_capacity(d);
@@ -356,10 +276,6 @@ impl Instance {
 			}
 			rows.push(r);
 		}
-		let mut r = vec![0i64; d];
-		r[self.n..self.n + self.m].copy_from_slice(&self.b);
-		r[d - 1] = 1;
-		rows.push(r);
 		Basis::new(rows)
 	}
 
@@ -376,7 +292,7 @@ impl Instance {
 		self.m as f64 * (Q as f64).ln()
 	}
 
-	/// Exact membership test for one row `(x, y, w)` of length `dim()`.
+	/// Exact membership test for one row `(x, y)` of length `dim()`.
 	///
 	/// Entries must be below `2^62` in magnitude for the `i128` accumulation
 	/// to be exact; the verifier enforces a far tighter bound before calling.
@@ -384,12 +300,10 @@ impl Instance {
 		if row.len() != self.dim() {
 			return false;
 		}
-		let (x, rest) = row.split_at(self.n);
-		let (y, w) = rest.split_at(self.m);
-		let w = w[0] as i128;
+		let (x, y) = row.split_at(self.n);
 		let q = Q as i128;
-		for ((a_row, &b_j), &y_j) in self.a.iter().zip(&self.b).zip(y) {
-			let mut acc: i128 = w * b_j as i128 - y_j as i128;
+		for (a_row, &y_j) in self.a.iter().zip(y) {
+			let mut acc: i128 = -(y_j as i128);
 			for (xi, aji) in x.iter().zip(a_row) {
 				acc += (*xi as i128) * (*aji as i128);
 			}
@@ -407,15 +321,6 @@ fn check_dims(variant: Variant, n: usize, m: usize) -> Result<(), InstanceError>
 		return Err(InstanceError::BadDimensions { n, m, max_n, max_m });
 	}
 	Ok(())
-}
-
-fn unpack_t1<const K: usize, const PK: usize>(pk: &[u8]) -> ([u8; params::SEEDBYTES], Vec<i64>) {
-	let pk: &[u8; PK] = pk.try_into().expect("length checked by caller");
-	let mut rho = [0u8; params::SEEDBYTES];
-	let mut t1 = Polyvec::<K>::default();
-	packing::unpack_pk::<K, PK>(&mut rho, &mut t1, pk);
-	let flat = t1.vec.iter().flat_map(|p| p.coeffs().iter().map(|&c| c as i64)).collect();
-	(rho, flat)
 }
 
 /// `2^-32 mod q`: `invntt_tomont` returns the inverse NTT scaled by `2^32`.
@@ -483,7 +388,9 @@ fn expand_submatrix(rho: &[u8; params::SEEDBYTES], n: usize, m: usize) -> Vec<Ve
 
 #[cfg(test)]
 mod tests {
-	use qp_rusty_crystals_dilithium::{ml_dsa_44, ml_dsa_65, ml_dsa_87, params, SensitiveBytes32};
+	use qp_rusty_crystals_dilithium::{
+		ml_dsa_44, ml_dsa_65, ml_dsa_87, packing, params, polyvec::Polyvec, SensitiveBytes32,
+	};
 
 	use super::*;
 
@@ -505,9 +412,8 @@ mod tests {
 		assert_eq!(a.id(), b.id());
 		assert_eq!(a.start_basis(), b.start_basis());
 		assert_ne!(a.id(), c.id());
-		assert_ne!(a.b(), c.b());
 		assert_ne!(a.a_row(0), c.a_row(0));
-		assert_eq!(a.dim(), 41);
+		assert_eq!(a.dim(), 40);
 	}
 
 	#[test]
@@ -515,7 +421,6 @@ mod tests {
 		let small = Instance::generate(Variant::MlDsa65, seed(7), 300, 270).unwrap();
 		let large = Instance::generate(Variant::MlDsa65, seed(7), 600, 520).unwrap();
 		assert_eq!(small.rho(), large.rho());
-		assert_eq!(small.b(), &large.b()[..270]);
 		for j in 0..270 {
 			assert_eq!(small.a_row(j), &large.a_row(j)[..300]);
 		}
@@ -529,14 +434,18 @@ mod tests {
 		assert!(Instance::generate(Variant::MlDsa44, seed(0), 1025, 5).is_err());
 		assert!(Instance::generate(Variant::MlDsa44, seed(0), 5, 1025).is_err());
 		assert!(Instance::generate(Variant::MlDsa44, seed(0), 1024, 1024).is_ok());
-		assert!(Instance::from_public_key(Variant::MlDsa44, &[0u8; 10], 5, 5).is_err());
 	}
 
+	/// The lattice is the homogeneous q-ary lattice of `A` alone: `n + m`
+	/// rows, no embedding row. (An embedding row `(0, t1·2^13, 1)` made
+	/// `(0, t1, −1023)` a short vector of every instance, since
+	/// `q = 1023·2^13 + 1`.)
 	#[test]
 	fn start_basis_rows_lie_in_the_lattice() {
 		let inst = Instance::generate(Variant::MlDsa87, seed(3), 37, 29).unwrap();
 		let basis = inst.start_basis();
 		assert!(basis.is_square());
+		assert_eq!(basis.len(), inst.n() + inst.m());
 		assert_eq!(basis.len(), inst.dim());
 		for row in &basis.rows {
 			assert!(inst.contains(row));
@@ -550,8 +459,8 @@ mod tests {
 	#[test]
 	fn start_potential_matches_closed_form_shape() {
 		let inst = Instance::generate(Variant::MlDsa44, seed(9), 10, 4).unwrap();
-		// d = 15; weights for the four q-rows are 14, 13, 12, 11.
-		let expected = (Q as f64).ln() * (14.0 + 13.0 + 12.0 + 11.0);
+		// d = 14; weights for the four q-rows are 13, 12, 11, 10.
+		let expected = (Q as f64).ln() * (13.0 + 12.0 + 11.0 + 10.0);
 		assert!((inst.start_potential() - expected).abs() < 1e-9);
 		assert!((inst.log_volume() - 4.0 * (Q as f64).ln()).abs() < 1e-12);
 	}
@@ -562,19 +471,32 @@ mod tests {
 		assert_eq!("87".parse::<Variant>().unwrap(), Variant::MlDsa87);
 		assert!("99".parse::<Variant>().is_err());
 		assert_eq!(Variant::MlDsa44.to_string(), "ML-DSA-44");
-		let d = Instance::generate(Variant::MlDsa44, seed(1), 3, 2).unwrap().descriptor();
-		assert_eq!(d.seed.as_deref(), Some("01".repeat(32).as_str()));
-		assert_eq!(d.dim, 6);
 	}
 
-	/// The vector `(s1, t0 − s2, −1)` of a real key must lie in the lattice
-	/// built from its public key. This pins down the NTT-domain convention of
-	/// `ExpandA`, the Montgomery scaling, the negacyclic sign pattern and the
-	/// `t1 · 2^D` encoding all at once.
-	fn check_real_key<const K: usize, const L: usize, const ETA: usize, const SK: usize>(
+	#[test]
+	fn descriptor_carries_seed_and_dim() {
+		let inst = Instance::generate(Variant::MlDsa44, seed(1), 3, 2).unwrap();
+		assert_eq!(inst.seed(), &seed(1));
+		let d = inst.descriptor();
+		assert_eq!(d.seed, "01".repeat(32));
+		assert_eq!(d.id, inst.id_hex());
+		assert_eq!((d.n, d.m, d.dim), (3, 2, 5));
+	}
+
+	/// `A` expanded from a real key's `rho` must satisfy the key equation
+	/// `A·s1 + s2 ≡ t1·2^D + t0 (mod q)` coefficient by coefficient. This
+	/// pins down the NTT-domain convention of `ExpandA`, the Montgomery
+	/// scaling and the negacyclic sign pattern all at once.
+	fn check_key_equation<
+		const K: usize,
+		const L: usize,
+		const ETA: usize,
+		const SK: usize,
+		const PK: usize,
+	>(
 		variant: Variant,
 		sk: &[u8; SK],
-		pk: &[u8],
+		pk: &[u8; PK],
 		m: usize,
 	) {
 		let mut rho = [0u8; params::SEEDBYTES];
@@ -586,80 +508,77 @@ mod tests {
 		assert!(packing::unpack_sk::<K, L, ETA, SK>(
 			&mut rho, &mut tr, &mut key, &mut t0, &mut s1, &mut s2, sk
 		));
+		let mut rho_pk = [0u8; params::SEEDBYTES];
+		let mut t1 = Polyvec::<K>::default();
+		packing::unpack_pk::<K, PK>(&mut rho_pk, &mut t1, pk);
+		assert_eq!(rho, rho_pk);
 
 		let n = variant.max_n();
-		let inst = Instance::from_public_key(variant, pk, n, m).unwrap();
-		assert_eq!(inst.rho(), &rho);
-
-		let mut v = Vec::with_capacity(inst.dim());
-		for p in &s1.vec {
-			v.extend(p.coeffs().iter().map(|&c| c as i64));
+		let a = expand_submatrix(&rho, n, m);
+		let flat = |v: &[Poly]| -> Vec<i64> {
+			v.iter().flat_map(|p| p.coeffs().iter().map(|&c| c as i64)).collect()
+		};
+		let (s1, s2, t0, t1) = (flat(&s1.vec), flat(&s2.vec), flat(&t0.vec), flat(&t1.vec));
+		for j in 0..m {
+			let lhs: i128 =
+				a[j].iter().zip(&s1).map(|(&a, &s)| a as i128 * s as i128).sum::<i128>() +
+					s2[j] as i128;
+			let rhs = ((t1[j] << params::D) + t0[j]) as i128;
+			assert_eq!((lhs - rhs).rem_euclid(Q as i128), 0, "{variant}: row {j}");
 		}
-		for (p0, p2) in t0.vec.iter().zip(&s2.vec) {
-			v.extend(p0.coeffs().iter().zip(p2.coeffs()).map(|(&a, &b)| a as i64 - b as i64));
-		}
-		v.truncate(n + m);
-		v.push(-1);
-		assert_eq!(v.len(), inst.dim());
-		assert!(inst.contains(&v), "{variant}: secret vector not in lattice");
-
-		let mut wrong = v.clone();
-		wrong[0] += 1;
-		assert!(!inst.contains(&wrong));
-
-		// One row from each block of the start basis; the full check is slow
-		// in debug builds at these sizes and is covered on small instances.
-		let basis = inst.start_basis();
-		for idx in [0, m, m + n] {
-			assert!(inst.contains(&basis.rows[idx]));
-		}
+		// The check has teeth: a different secret fails it.
+		let j = (0..m).find(|&j| a[j][0] != 0).expect("some row has a nonzero first entry");
+		let lhs: i128 = a[j].iter().zip(&s1).map(|(&a, &s)| a as i128 * s as i128).sum::<i128>() +
+			a[j][0] as i128 +
+			s2[j] as i128;
+		let rhs = ((t1[j] << params::D) + t0[j]) as i128;
+		assert_ne!((lhs - rhs).rem_euclid(Q as i128), 0);
 	}
 
 	#[test]
-	fn real_key_secret_lies_in_lattice_ml_dsa_44() {
+	fn expand_a_matches_real_key_equation_ml_dsa_44() {
 		let mut entropy = [0x11u8; 32];
 		let kp = ml_dsa_44::Keypair::generate(&mut SensitiveBytes32::new(&mut entropy));
 		let sk = kp.secret().to_bytes();
 		let pk = kp.public().to_bytes();
-		check_real_key::<
-			{ params::ml_dsa_44::K },
-			{ params::ml_dsa_44::L },
-			{ params::ml_dsa_44::ETA },
-			{ ml_dsa_44::SECRETKEYBYTES },
-		>(Variant::MlDsa44, &sk, &pk, Variant::MlDsa44.max_m());
-		check_real_key::<
-			{ params::ml_dsa_44::K },
-			{ params::ml_dsa_44::L },
-			{ params::ml_dsa_44::ETA },
-			{ ml_dsa_44::SECRETKEYBYTES },
-		>(Variant::MlDsa44, &sk, &pk, 300);
+		for m in [Variant::MlDsa44.max_m(), 300] {
+			check_key_equation::<
+				{ params::ml_dsa_44::K },
+				{ params::ml_dsa_44::L },
+				{ params::ml_dsa_44::ETA },
+				{ ml_dsa_44::SECRETKEYBYTES },
+				{ ml_dsa_44::PUBLICKEYBYTES },
+			>(Variant::MlDsa44, &sk, &pk, m);
+		}
 	}
 
 	#[test]
-	fn real_key_secret_lies_in_lattice_ml_dsa_65() {
+	fn expand_a_matches_real_key_equation_ml_dsa_65() {
 		let mut entropy = [0x22u8; 32];
 		let kp = ml_dsa_65::Keypair::generate(&mut SensitiveBytes32::new(&mut entropy));
 		let sk = kp.secret().to_bytes();
 		let pk = kp.public().to_bytes();
-		check_real_key::<
+		check_key_equation::<
 			{ params::ml_dsa_65::K },
 			{ params::ml_dsa_65::L },
 			{ params::ml_dsa_65::ETA },
 			{ ml_dsa_65::SECRETKEYBYTES },
+			{ ml_dsa_65::PUBLICKEYBYTES },
 		>(Variant::MlDsa65, &sk, &pk, Variant::MlDsa65.max_m());
 	}
 
 	#[test]
-	fn real_key_secret_lies_in_lattice_ml_dsa_87() {
+	fn expand_a_matches_real_key_equation_ml_dsa_87() {
 		let mut entropy = [0x33u8; 32];
 		let kp = ml_dsa_87::Keypair::generate(&mut SensitiveBytes32::new(&mut entropy));
 		let sk = kp.secret().to_bytes();
 		let pk = kp.public().to_bytes();
-		check_real_key::<
+		check_key_equation::<
 			{ params::ml_dsa_87::K },
 			{ params::ml_dsa_87::L },
 			{ params::ml_dsa_87::ETA },
 			{ ml_dsa_87::SECRETKEYBYTES },
+			{ ml_dsa_87::PUBLICKEYBYTES },
 		>(Variant::MlDsa87, &sk, &pk, Variant::MlDsa87.max_m());
 	}
 }

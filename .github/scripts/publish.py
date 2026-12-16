@@ -48,7 +48,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-SCHEMA = 2
+SCHEMA = 3
 MAX_TEXT = 2000
 SUMMARY_FIELDS = [
 	"schema", "id", "commit", "pr", "author", "title", "name", "model", "harness", "note",

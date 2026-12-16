@@ -182,11 +182,7 @@ fn reverify(path: &str) -> ExitCode {
 		eprintln!("report has no basis (run without --no-basis)");
 		return ExitCode::from(2);
 	};
-	let Some(seed_hex) = &report.instance.seed else {
-		eprintln!("report instance was imported from a public key; cannot regenerate");
-		return ExitCode::from(2);
-	};
-	let seed = match parse_seed(seed_hex) {
+	let seed = match parse_seed(&report.instance.seed) {
 		Ok(s) => s,
 		Err(e) => {
 			eprintln!("bad seed in report: {e}");

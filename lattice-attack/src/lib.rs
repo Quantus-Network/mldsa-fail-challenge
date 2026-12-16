@@ -1,9 +1,9 @@
-//! Timed lattice-reduction challenge against the ML-DSA key-recovery lattice.
+//! Timed lattice-reduction challenge against the q-ary lattice of an ML-DSA public matrix.
 //!
 //! See `README.md` for the design. In short:
 //!
-//! - [`instance`] turns a public seed into a lattice shaped exactly like the one an attacker
-//!   reduces to recover an ML-DSA secret key, with no planted secret.
+//! - [`instance`] turns a public seed into the lattice a key-recovery attack on ML-DSA reduces,
+//!   minus the public key's target, so there is no secret and no short vector behind it.
 //! - [`basis`] is the plain integer representation exchanged between the harness, reducers and the
 //!   verifier.
 //! - [`gso`] computes Gram–Schmidt profiles, both a fast `f64` version for progress traces and a
