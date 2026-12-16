@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 license = "Apache-2.0"
 description = "The contestant's reducer: the only crate a submission may change"
+# Submissions must keep this file identical to main's (intake.yml and
+# benchmark.yml enforce it), so no submission can run code at build time.
+build = false
 
 [dependencies]
 qp-rusty-crystals-lattice-attack = { path = "../lattice-attack" }

@@ -85,7 +85,7 @@ jobs:
       group: benchmark
       queue: max
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.commit }}
           fetch-depth: 0
@@ -93,7 +93,8 @@ jobs:
 
       # One commit on top of main touching only submission/, holding only
       # regular files: no symlinks or submodules that could point the build or
-      # the metadata copy at something outside the submission.
+      # the metadata copy at something outside the submission. Its
+      # submission/Cargo.toml must be main's, which forbids build scripts.
       - name: Check this is a submission commit
         run: |
           git fetch --no-tags origin main
@@ -102,6 +103,8 @@ jobs:
           git merge-base --is-ancestor "$parent" origin/main
           test -z "$(git diff --name-only "$parent" HEAD | grep -v '^submission/' || true)"
           test -z "$(git ls-tree -r HEAD submission | awk '$1 != "100644" && $1 != "100755"')"
+          # main's copy sets `build = false`: nothing runs at build time.
+          git diff --quiet origin/main HEAD -- submission/Cargo.toml
 
       - name: Install toolchain
         run: |
@@ -142,7 +145,7 @@ jobs:
           cd "$WORK/src"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          $SANDBOX cargo build --release --locked --offline -p bench 2>&1 | tail -n 40
+          $SANDBOX cargo build --release --locked --offline -p bench --features submission 2>&1 | tail -n 40
           echo "::$guard::"
           test -x "$WORK/src/target/release/bench"
           # Nothing a build script started survives into the run.
@@ -296,7 +299,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: run
@@ -326,12 +329,12 @@ jobs:
       RUN_ID: ${{ github.run_id }}
       SITE_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: run
           path: artifact
@@ -382,6 +385,7 @@ jobs:
           test "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2
           git merge-base --is-ancestor "$COMMIT^" origin/main
           test -z "$(git diff --name-only "$COMMIT^" "$COMMIT" | grep -v '^submission/' || true)"
+          git diff --quiet origin/main "$COMMIT" -- submission/Cargo.toml
           git checkout -q main && git reset -q --hard origin/main
           git rm -r -q submission
           git checkout "$COMMIT" -- submission

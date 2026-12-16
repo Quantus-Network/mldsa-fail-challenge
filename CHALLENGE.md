@@ -68,7 +68,17 @@ later if still alive.
    `Reducer::step` is called repeatedly with the current `&mut Basis` until
    the budget is spent; see `lattice-attack/src/harness.rs`. Use as many
    threads as you like. Fill in `submission/SUBMISSION.toml` so the board
-   can say what you did.
+   can say what you did. To try it on a small instance and score the result:
+
+   ```
+   cargo run --release -p bench --features submission -- \
+     --seed <64 hex digits> --secs 60 --n 60 --m 60 --basis basis.bin
+   cargo run --release -p runner -- verify \
+     --seed <same seed> --n 60 --m 60 --basis basis.bin --score score.json
+   ```
+
+   Only that `bench` command builds your crate: the workspace's own
+   `cargo test` and `clippy` leave it out.
 
 2. Open a pull request against `main`. A pull request that touches anything
    outside `submission/` is refused.
@@ -93,11 +103,15 @@ lockfile records `submission`'s own dependency list, so adding any
 dependency to `submission/Cargo.toml` fails the build. If you need a crate,
 open a separate pull request that adds it to `submission/Cargo.toml` and
 `Cargo.lock` and say why; once that is on `main`, submissions can use it.
+A submission must also leave `submission/Cargo.toml` identical to the copy
+on `main` (merge `main` if yours is behind). That copy sets `build = false`:
+build scripts are not allowed.
 Your crate is built and run as an unprivileged user with no network access.
 
 ## What is not allowed
 
-- Changing anything outside `submission/`.
+- Changing anything outside `submission/`, or `submission/Cargo.toml`.
+- Build scripts (`submission/build.rs` or any other).
 - Reading the seed, the instance or anything else from outside the harness.
 - Precomputation keyed to a specific instance. Instances are fresh per run.
 - Writing anything to the basis file other than through the harness. The
