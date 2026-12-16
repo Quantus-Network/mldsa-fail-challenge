@@ -25,7 +25,8 @@ fn bench() -> Command {
 
 #[test]
 fn a_worker_that_never_answers_fails_the_run_before_any_snapshot_but_the_start() {
-	let output = bench().args(["--basis", "-", "--worker", "/bin/true"]).output().unwrap();
+	// `true` is found on PATH; its location differs between platforms.
+	let output = bench().args(["--basis", "-", "--worker", "true"]).output().unwrap();
 	let stderr = String::from_utf8_lossy(&output.stderr);
 	assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
 	assert!(stderr.contains("worker"), "stderr:\n{stderr}");

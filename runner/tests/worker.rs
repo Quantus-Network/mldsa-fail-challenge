@@ -5,7 +5,10 @@
 use std::{
 	io::{self, Read, Write},
 	panic::{self, AssertUnwindSafe},
-	sync::{atomic::AtomicBool, mpsc, Arc},
+	sync::{
+		atomic::{AtomicBool, Ordering},
+		mpsc, Arc,
+	},
 	thread::{self, JoinHandle},
 	time::{Duration, Instant},
 };
@@ -156,6 +159,75 @@ impl Reducer for Hang {
 		}
 		Step::Continue
 	}
+}
+
+/// Whether `served` returns within `within`, by polling; a join could wait
+/// forever.
+fn finishes_within(served: &JoinHandle<io::Result<()>>, within: Duration) -> bool {
+	let t = Instant::now();
+	while !served.is_finished() {
+		if t.elapsed() > within {
+			return false;
+		}
+		thread::sleep(Duration::from_millis(5));
+	}
+	true
+}
+
+/// The watchdog ends the run while the worker's step is still running;
+/// the worker's step learns of it and the worker ends on its own, without
+/// anyone killing its process.
+#[test]
+fn the_watchdog_cancels_a_step_in_progress_at_the_worker() {
+	let inst = instance();
+	let (remote, served) = connected(Hang, &inst.start_basis());
+	let mut b = budget(50);
+	b.grace = Duration::from_millis(50);
+	let r = run(&inst, remote, &b, &mut NullObserver);
+	assert_eq!(r.termination, Termination::Watchdog);
+	assert_eq!(r.counted_steps, 0);
+	assert!(finishes_within(&served, Duration::from_secs(5)), "the worker never saw the end");
+	served.join().unwrap().unwrap();
+}
+
+/// Reverses the basis, then waits to be cancelled.
+struct ReverseThenWait;
+
+impl Reducer for ReverseThenWait {
+	fn name(&self) -> String {
+		"reverse-then-wait".into()
+	}
+	fn step(&mut self, basis: &mut Basis, ctx: &StepContext) -> Step {
+		basis.rows.reverse();
+		while !ctx.cancelled() {
+			thread::sleep(Duration::from_millis(1));
+		}
+		Step::Continue
+	}
+}
+
+/// The operator's flag reaches a step in progress at the worker, and the
+/// step it ends still counts.
+#[test]
+fn the_cancel_flag_reaches_a_step_in_progress_at_the_worker() {
+	let inst = instance();
+	let (remote, served) = connected(ReverseThenWait, &inst.start_basis());
+	let b = budget(5_000);
+	thread::spawn({
+		let cancel = b.cancel.clone();
+		move || {
+			thread::sleep(Duration::from_millis(100));
+			cancel.store(true, Ordering::Relaxed);
+		}
+	});
+	let r = run(&inst, remote, &b, &mut NullObserver);
+	assert_eq!(r.termination, Termination::Cancelled);
+	assert_eq!(r.counted_steps, 1);
+	assert!(r.elapsed_secs < 1.0, "{}", r.elapsed_secs);
+	let mut expected = inst.start_basis();
+	expected.rows.reverse();
+	assert_eq!(r.basis.unwrap(), expected);
+	served.join().unwrap().unwrap();
 }
 
 /// The host played by hand: the setup, then one request, then the end of

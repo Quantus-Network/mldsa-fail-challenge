@@ -9,14 +9,17 @@
 //! request per step: the step index and the clock as the harness sees it.
 //! The worker answers with its name, then with each step's outcome and the
 //! whole basis. Bases travel as frames of [`crate::stream`], so the host
-//! never holds more of the worker's output than one bounded frame.
+//! never holds more of the worker's output than one bounded frame. The
+//! requests end when the run does, which is how a step still in progress
+//! learns that it was cancelled.
 
 use std::{
 	io::{self, BufReader, Read, Write},
 	panic,
 	sync::{
 		atomic::{AtomicBool, Ordering},
-		mpsc, Arc,
+		mpsc::{self, RecvTimeoutError},
+		Arc, Mutex,
 	},
 	thread,
 	time::{Duration, Instant},
@@ -28,6 +31,10 @@ use crate::stream::{max_frame_len, read_snapshot, write_snapshot};
 
 /// Longest reducer name the host accepts.
 pub const MAX_NAME_LEN: usize = 256;
+
+/// How often the host, while waiting for a step, checks whether the run was
+/// cancelled under it.
+const CANCEL_POLL: Duration = Duration::from_millis(5);
 
 /// The clock of one step, as the host's harness sees it.
 struct Request {
@@ -90,7 +97,9 @@ pub fn serve(
 /// The host's side: a reducer whose steps are taken by the worker at the
 /// other end of `requests` and `responses`.
 pub struct RemoteReducer {
-	requests: Box<dyn Write + Send>,
+	/// `None` once the run was cancelled: the requests are ended to tell the
+	/// worker, since the harness's flags do not reach its process.
+	requests: Mutex<Option<Box<dyn Write + Send>>>,
 	responses: BufReader<Box<dyn Read + Send>>,
 	dim: usize,
 	name: String,
@@ -116,7 +125,7 @@ impl RemoteReducer {
 		let mut name = vec![0u8; len];
 		responses.read_exact(&mut name)?;
 		let name = String::from_utf8(name).map_err(|_| invalid("the name is not UTF-8"))?;
-		Ok(RemoteReducer { requests, responses, dim, name })
+		Ok(RemoteReducer { requests: Mutex::new(Some(requests)), responses, dim, name })
 	}
 
 	fn exchange(&mut self, basis: &mut Basis, ctx: &StepContext) -> io::Result<Step> {
@@ -126,19 +135,43 @@ impl RemoteReducer {
 		{
 			request.extend_from_slice(&value.to_le_bytes());
 		}
-		self.requests.write_all(&request)?;
-		self.requests.flush()?;
-		let mut outcome = [0u8];
-		self.responses.read_exact(&mut outcome)?;
-		let outcome = match outcome[0] {
-			0 => Step::Continue,
-			1 => Step::Done,
-			byte => return Err(invalid(format!("unknown step outcome {byte}"))),
-		};
-		*basis =
-			Basis::read_binary(read_frame(&mut self.responses, self.dim)?.as_slice(), self.dim)?;
-		Ok(outcome)
+		let RemoteReducer { requests, responses, dim, .. } = self;
+		let requests = &*requests;
+		{
+			let mut requests = requests.lock().unwrap_or_else(|e| e.into_inner());
+			let requests = requests.as_mut().ok_or_else(|| ended("the requests"))?;
+			requests.write_all(&request)?;
+			requests.flush()?;
+		}
+		// Waiting for the response would hide a cancellation from the worker,
+		// so a watcher ends the requests if the run is cancelled meanwhile.
+		let (answered, waiting) = mpsc::channel::<()>();
+		thread::scope(|scope| {
+			scope.spawn(move || {
+				while waiting.recv_timeout(CANCEL_POLL) == Err(RecvTimeoutError::Timeout) {
+					if ctx.cancelled() {
+						requests.lock().unwrap_or_else(|e| e.into_inner()).take();
+						return;
+					}
+				}
+			});
+			let outcome = read_response(responses, *dim, basis);
+			drop(answered);
+			outcome
+		})
 	}
+}
+
+fn read_response(responses: &mut impl Read, dim: usize, basis: &mut Basis) -> io::Result<Step> {
+	let mut outcome = [0u8];
+	responses.read_exact(&mut outcome)?;
+	let outcome = match outcome[0] {
+		0 => Step::Continue,
+		1 => Step::Done,
+		byte => return Err(invalid(format!("unknown step outcome {byte}"))),
+	};
+	*basis = Basis::read_binary(read_frame(responses, dim)?.as_slice(), dim)?;
+	Ok(outcome)
 }
 
 impl Reducer for RemoteReducer {
@@ -148,7 +181,7 @@ impl Reducer for RemoteReducer {
 
 	/// A worker that fails mid-run ends the run as a panicking reducer
 	/// would: on the last counted snapshot. One that goes away once the run
-	/// is over has merely been ended, and unwinds without a word.
+	/// was cancelled has merely been ended, and unwinds without a word.
 	fn step(&mut self, basis: &mut Basis, ctx: &StepContext) -> Step {
 		match self.exchange(basis, ctx) {
 			Ok(outcome) => outcome,
@@ -196,8 +229,11 @@ fn read_u32(r: &mut impl Read) -> io::Result<u32> {
 /// One frame holding a basis of dimension `dim`, which the stream must not
 /// end before.
 fn read_frame(r: &mut impl Read, dim: usize) -> io::Result<Vec<u8>> {
-	read_snapshot(r, max_frame_len(dim))?
-		.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "the stream ended"))
+	read_snapshot(r, max_frame_len(dim))?.ok_or_else(|| ended("the stream"))
+}
+
+fn ended(what: &str) -> io::Error {
+	io::Error::new(io::ErrorKind::UnexpectedEof, format!("{what} ended"))
 }
 
 fn invalid(msg: impl Into<String>) -> io::Error {
