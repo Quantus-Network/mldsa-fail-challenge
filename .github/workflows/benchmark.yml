@@ -142,7 +142,7 @@ jobs:
           # the host's pipes as its standard input and output.
           sudo tee /usr/local/bin/sandboxed-worker >/dev/null <<EOF
           #!/bin/sh
-          exec sudo /usr/local/bin/sandboxed "$WORK/src/target/release/bench-worker"
+          exec sudo -n /usr/local/bin/sandboxed "$WORK/src/target/release/bench-worker"
           EOF
           sudo chmod 755 /usr/local/bin/sandboxed-worker
           sudo /usr/local/bin/sandboxed sh -c 'curl -sS --max-time 5 https://api.github.com >/dev/null 2>&1 && exit 1 || echo "network blocked"'
