@@ -5,9 +5,14 @@ import io
 import json
 import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+# RecordsCase replaces subprocess.run with a double; the workflow's own scripts need the real one.
+real_run = subprocess.run
+WORKFLOW = Path(__file__).parents[1] / "workflows" / "benchmark.yml"
 
 os.environ["GITHUB_ACTIONS"] = "true"
 os.environ["GITHUB_REPOSITORY"] = "Quantus-Network/mldsa-fail-challenge"
@@ -429,6 +434,141 @@ class DisplayText(RecordsCase):
 		lines = [line.strip() for line in body.splitlines() if not line.strip().startswith("///")]
 		self.assertTrue(all(re.fullmatch(r"\w+,", line) for line in lines), lines)
 		self.assertEqual(sorted(line[:-1] for line in lines), sorted(publish.TERMINATIONS))
+
+
+def workflow_step(name):
+	"""The `env` block and the `run` script of a step of the bench job, as benchmark.yml has them."""
+	lines = WORKFLOW.read_text().splitlines()
+	start = lines.index(f"      - name: {name}")
+	end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("      - ") or not lines[i].startswith(" " * 6) and lines[i])
+	step = lines[start + 1:end]
+	run = step.index("        run: |")
+	script = [line for line in step[run + 1:] if not line.strip() or line.startswith(" " * 10)]
+	assert len(script) == len(step) - run - 1, f"{name}: `run` is not the last key of the step"
+	env = {}
+	if "        env:" in step:
+		for line in step[step.index("        env:") + 1:]:
+			if not line.startswith(" " * 10):
+				break
+			key, value = line.strip().split(": ", 1)
+			env[key] = value
+	return env, "\n".join(line[10:] for line in script) + "\n"
+
+
+STUBS = {
+	# `$SANDBOX <command>` and `sudo <command>` run the command; sudo can be made to fail.
+	"sandboxed": 'exec "$@"',
+	"sudo": '[ -z "$STUB_SUDO_FAILS" ] || exit 1\nexec "$@"',
+	# A build that leaves the worker behind, or a compile error.
+	"cargo": '[ -n "$STUB_COMPILES" ] || { echo "error: could not compile"; exit 101; }\n'
+		'mkdir -p target/release && : > target/release/bench-worker && chmod +x target/release/bench-worker',
+	"lscpu": 'echo "Model name:    Stub CPU"',
+	"nproc": "echo 4",
+	"git": "exit 1",
+}
+
+
+class BenchJobFlag(RecordsCase):
+	"""What the bench job writes into `infrastructure_failure`, by running the workflow's own build and metadata scripts."""
+
+	def setUp(self):
+		super().setUp()
+		self.bin = self.root / "bin"
+		self.bin.mkdir()
+		for name, body in STUBS.items():
+			(self.bin / name).write_text(f"#!/bin/sh\n{body}\n")
+			(self.bin / name).chmod(0o755)
+		self.job = self.root / "job"
+		(self.job / "work" / "src").mkdir(parents=True)
+		(self.job / "cgroup").mkdir()
+
+	def step(self, name, env):
+		"""Run a step the way the runner does (`bash -e`); its outcome, its outputs and its `env` block."""
+		step_env, script = workflow_step(name)
+		self.assertNotIn("${{", script)
+		output = self.job / f"output-{name.split()[0]}"
+		output.write_text("")
+		(self.job / "script.sh").write_text(script)
+		result = real_run(
+			["bash", "-e", str(self.job / "script.sh")], cwd=self.job, text=True, capture_output=True,
+			env={
+				"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+				"GITHUB_OUTPUT": str(output),
+				"GITHUB_STEP_SUMMARY": str(self.job / "summary"),
+				**env,
+			},
+		)
+		outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+		return "success" if result.returncode == 0 else "failure", outputs, step_env
+
+	def build(self, compiles, sudo_fails=False, left_running=""):
+		(self.job / "cgroup" / "cgroup.procs").write_text(left_running)
+		env = {"WORK": str(self.job / "work"), "CGROUP": str(self.job / "cgroup"), "SANDBOX": str(self.bin / "sandboxed")}
+		if compiles:
+			env["STUB_COMPILES"] = "1"
+		if sudo_fails:
+			env["STUB_SUDO_FAILS"] = "1"
+		outcome, outputs, _ = self.step("Build the submission (sandboxed)", env)
+		return {"steps.build.outcome": outcome, **{f"steps.build.outputs.{k}": v for k, v in outputs.items()}}
+
+	def meta(self, context):
+		"""The meta.json "Record metadata" writes, given the values of the `steps` context."""
+		step_env, _ = workflow_step("Record metadata")
+		env = {
+			"COMMIT": "c" * 40, "PR": "7", "SECS": "60", "GITHUB_RUN_ID": "501",
+			"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r",
+		}
+		given = {"PR_INPUT": "7", "RUNNER_LABEL": "stub", "SMOKE": "false"}
+		for key, value in step_env.items():
+			expression = re.fullmatch(r"\$\{\{ (steps\.\w+\.(?:outcome|outputs\.\w+)) \}\}", value)
+			if key in given:
+				env[key] = given[key]
+			else:
+				# A step that was skipped, or failed before it set an output, gives the empty string.
+				self.assertIsNotNone(expression, f"{key}: {value}")
+				env[key] = context.get(expression.group(1), "")
+		outcome, _, _ = self.step("Record metadata", env)
+		self.assertEqual(outcome, "success")
+		return json.loads((self.job / "trusted" / "meta.json").read_text())
+
+	def test_a_cleanup_that_fails_after_the_submission_compiled_is_an_infrastructure_failure(self):
+		for fault in ({"sudo_fails": True}, {"left_running": "4242\n"}):
+			with self.subTest(fault):
+				build = self.build(compiles=True, **fault)
+				self.assertEqual(build["steps.build.outcome"], "failure")
+				self.assertIs(self.meta(build)["infrastructure_failure"], True)
+
+	def test_such_a_job_is_not_recorded_and_its_pull_request_stays_open(self):
+		self.meta(self.build(compiles=True, sudo_fails=True))
+		pr_path = self.root / "pr.json"
+		pr_path.write_text(json.dumps({"author": {"login": "a"}}))
+		saved = publish.sys.stdout
+		publish.sys.stdout = sink = io.StringIO()
+		try:
+			publish.fold(self.job / "trusted", self.records, pr_path, 0.0)
+		finally:
+			publish.sys.stdout = saved
+		self.assertEqual(json.loads(sink.getvalue())["status"], "infrastructure-failure")
+		self.assertEqual(list(self.records.iterdir()), [])
+		self.assertEqual(self.github.closed, [])
+
+	def test_a_submission_that_does_not_compile_is_its_own_failure(self):
+		build = self.build(compiles=False)
+		self.assertEqual(build["steps.build.outcome"], "failure")
+		self.assertIs(self.meta(build)["infrastructure_failure"], False)
+
+	def test_a_job_that_stops_between_a_clean_build_and_the_run_is_an_infrastructure_failure(self):
+		build = self.build(compiles=True)
+		self.assertEqual(build["steps.build.outcome"], "success")
+		self.assertIs(self.meta(build)["infrastructure_failure"], True)
+
+	def test_a_job_that_stops_before_the_build_is_an_infrastructure_failure(self):
+		self.assertIs(self.meta({"steps.build.outcome": "skipped"})["infrastructure_failure"], True)
+
+	def test_a_run_that_started_is_never_an_infrastructure_failure(self):
+		build = self.build(compiles=True)
+		started = {**build, "steps.run.outputs.started": "2026-12-17T00:00:00Z"}
+		self.assertIs(self.meta(started)["infrastructure_failure"], False)
 
 
 if __name__ == "__main__":

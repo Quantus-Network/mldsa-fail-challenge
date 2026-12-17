@@ -24,11 +24,12 @@ Runs are immutable: folding a run id that is already recorded reuses the
 stored run (the artifact of a re-run attempt is not consulted) and only
 recomputes the decision.
 
-A job that stopped before the run started, in any step but the submission's
-own build, is not a run: `meta.json` says so in `infrastructure_failure`,
-and `fold` then writes nothing, pushes nothing and leaves the pull request
-open with a comment asking for the `run` label again. Its run id is not
-taken, and a promotion still waiting on `main` is reported as usual.
+A job that stopped before the run started, for any reason but the submission
+failing to compile, is not a run: `meta.json` says so in
+`infrastructure_failure`, and `fold` then writes nothing, pushes nothing and
+leaves the pull request open with a comment asking for the `run` label
+again. Its run id is not taken, and a promotion still waiting on `main` is
+reported as usual.
 
 Runs recorded under an older records schema are not comparable with current
 ones. An index left by an older schema is migrated whenever it is read: its
@@ -125,7 +126,7 @@ def commit_title(artifact, pr):
 
 
 def infrastructure_failure(artifact, meta):
-	"""Whether the job stopped before the run started, in any step but the submission's own build.
+	"""Whether the job stopped before the run started, for any reason but the submission failing to compile.
 
 	The bench job decides; a flag that is missing, not a boolean, or set on
 	an artifact that holds a sink or verifier result stops publication.

@@ -159,6 +159,8 @@ jobs:
           $SANDBOX cargo build --release --locked --offline -p bench-worker --features submission 2>&1 | tail -n 40
           echo "::$guard::"
           test -x "$WORK/src/target/release/bench-worker"
+          # The submission compiled: a failure from here on is not its own.
+          echo "compiled=true" >> "$GITHUB_OUTPUT"
           # Nothing a build script started survives into the run.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           test -z "$(cat "$CGROUP/cgroup.procs")"
@@ -269,9 +271,9 @@ jobs:
 
       # Always written, so that publish can tell what happened even when an
       # earlier step aborted. A job that stopped before the run step started,
-      # in any step but the submission's own build, is an infrastructure
-      # failure: publish does not record it and leaves the pull request open.
-      # Any other failure is recorded as a failed run.
+      # for any reason but the submission failing to compile, is an
+      # infrastructure failure: publish does not record it and leaves the pull
+      # request open. Any other failure is recorded as a failed run.
       - name: Record metadata
         if: always()
         env:
@@ -283,12 +285,17 @@ jobs:
           SEED: ${{ steps.seed.outputs.seed }}
           BENCH_EXIT: ${{ steps.run.outputs.exit }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BUILD_COMPILED: ${{ steps.build.outputs.compiled }}
           RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
           SMOKE: ${{ inputs.n != '' || inputs.secs != '' }}
         run: |
           mkdir -p trusted
+          # The build step also ends what the build left running, as root;
+          # only a failure before it had a worker is the submission's.
+          did_not_compile=false
+          if [ "$BUILD_OUTCOME" = failure ] && [ "$BUILD_COMPILED" != true ]; then did_not_compile=true; fi
           infrastructure_failure=false
-          if [ -z "$STARTED" ] && [ "$BUILD_OUTCOME" != failure ]; then infrastructure_failure=true; fi
+          if [ -z "$STARTED" ] && [ "$did_not_compile" = false ]; then infrastructure_failure=true; fi
           jq -n \
             --arg commit "$COMMIT" \
             --argjson pr "$PR_INPUT" \
