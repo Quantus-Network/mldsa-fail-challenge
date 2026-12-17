@@ -14,11 +14,7 @@ use runner::{
 };
 
 fn options(budget_ms: u64) -> Options {
-	Options {
-		budget: Duration::from_millis(budget_ms),
-		dim: 2,
-		start_within: Duration::from_millis(50),
-	}
+	Options::for_basis(Duration::from_millis(budget_ms), Duration::from_millis(50), 2)
 }
 
 fn basis(x: i64) -> Basis {
@@ -73,17 +69,17 @@ fn the_last_snapshot_completed_by_the_deadline_is_kept() {
 #[test]
 fn a_late_header_cannot_push_the_deadline_past_the_cap() {
 	let t0 = Instant::now();
-	let opts = options(10_000);
-	let mut sink = Sink::new(t0, opts.clone());
+	let (start_within, budget) = (Duration::from_millis(50), Duration::from_millis(10_000));
+	let mut sink = Sink::new(t0, options(10_000));
 	// Before any header the deadline is the capped start plus the budget.
-	assert_eq!(sink.deadline(), t0 + opts.start_within + opts.budget);
+	assert_eq!(sink.deadline(), t0 + start_within + budget);
 	sink.header(t0 + Duration::from_secs(30));
-	assert_eq!(sink.deadline(), t0 + opts.start_within + opts.budget);
+	assert_eq!(sink.deadline(), t0 + start_within + budget);
 	assert_eq!(sink.outcome(Ended::Eof).start_secs, 0.05);
 
-	let mut sink = Sink::new(t0, opts.clone());
+	let mut sink = Sink::new(t0, options(10_000));
 	sink.header(t0 + Duration::from_millis(20));
-	assert_eq!(sink.deadline(), t0 + Duration::from_millis(20) + opts.budget);
+	assert_eq!(sink.deadline(), t0 + Duration::from_millis(20) + budget);
 }
 
 #[test]
@@ -258,11 +254,8 @@ fn a_backlog_of_snapshots_cannot_hold_collection_past_the_deadline() {
 
 	let budget = Duration::from_millis(100);
 	let t = Instant::now();
-	let (outcome, drain) = collect(
-		input,
-		Instant::now(),
-		Options { budget, dim, start_within: Duration::from_millis(50) },
-	);
+	let (outcome, drain) =
+		collect(input, Instant::now(), Options::for_basis(budget, Duration::from_millis(50), dim));
 	let took = t.elapsed();
 	assert_eq!(outcome.ended, Ended::Deadline);
 	assert!(took >= budget && took < Duration::from_secs(1), "{took:?}");

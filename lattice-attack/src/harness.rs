@@ -79,7 +79,10 @@ impl StepContext {
 	}
 
 	/// A context for a step driven outside [`run`], by a process acting on
-	/// a harness's behalf; `stop` is raised when that run is over.
+	/// a harness's behalf; `stop` is raised when that run is over. A worker
+	/// process has no operator flag of its own, cancellation reaches it as
+	/// `stop`; a driver that holds a [`Budget`] shares its flag with
+	/// [`Self::with_cancel`].
 	pub fn new(
 		started: Instant,
 		deadline: Instant,
@@ -95,6 +98,12 @@ impl StepContext {
 			cancel: Arc::new(AtomicBool::new(false)),
 			stop,
 		}
+	}
+
+	/// The same context carrying the operator's flag, as the contexts [`run`]
+	/// hands out do, so a step in flight sees a cancellation at once.
+	pub fn with_cancel(self, cancel: Arc<AtomicBool>) -> Self {
+		StepContext { cancel, ..self }
 	}
 
 	/// A context for step 0 of a run starting now, for driving reducers

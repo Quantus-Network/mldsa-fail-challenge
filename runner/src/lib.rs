@@ -4,6 +4,7 @@
 //! `bench-worker`. Nothing here depends on contestant code.
 
 pub mod drand;
+pub mod forge_worker;
 pub mod sink;
 pub mod stream;
 pub mod worker;

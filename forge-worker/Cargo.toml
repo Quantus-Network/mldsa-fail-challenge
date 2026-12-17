@@ -1,0 +1,17 @@
+[package]
+name = "forge-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Runs the forgery submission's forger on the host's instructions; the only binary that links forgery contestant code"
+
+[dependencies]
+qp-rusty-crystals-lattice-attack = { path = "../lattice-attack" }
+runner = { path = "../runner" }
+forgery-submission = { path = "../forgery-submission", optional = true }
+
+[features]
+# Links the contestant's crate. Enabled only by the sandboxed build in
+# forgery.yml: never pass it, or --all-features, anywhere else.
+submission = ["dep:forgery-submission"]

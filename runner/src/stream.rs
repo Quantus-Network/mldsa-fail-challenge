@@ -22,9 +22,16 @@ pub fn write_header(w: &mut impl Write) -> io::Result<()> {
 pub fn write_snapshot(w: &mut impl Write, basis: &Basis) -> io::Result<()> {
 	let mut body = Vec::new();
 	basis.write_binary(&mut body)?;
-	let len = u32::try_from(body.len()).map_err(|_| invalid("snapshot too large"))?;
+	write_frame(w, &body)
+}
+
+/// Writes one already-serialized frame body: its little-endian `u32` length
+/// then the bytes. The counterpart to [`read_snapshot`], and the framing both
+/// the basis stream and the forgery-candidate stream share.
+pub fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
+	let len = u32::try_from(body.len()).map_err(|_| invalid("frame too large"))?;
 	w.write_all(&len.to_le_bytes())?;
-	w.write_all(&body)
+	w.write_all(body)
 }
 
 /// `Ok(true)` once the header has been read, `Ok(false)` if the stream ended
