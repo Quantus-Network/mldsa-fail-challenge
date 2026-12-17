@@ -459,8 +459,9 @@ STUBS = {
 	# `$SANDBOX <command>` and `sudo <command>` run the command; sudo can be made to fail.
 	"sandboxed": 'exec "$@"',
 	"sudo": '[ -z "$STUB_SUDO_FAILS" ] || exit 1\nexec "$@"',
-	# A build that leaves the worker behind, or a compile error.
-	"cargo": '[ -n "$STUB_COMPILES" ] || { echo "error: could not compile"; exit 101; }\n'
+	# A build that leaves the worker behind, or a compile error, after STUB_BUILD_SECS if that is set.
+	"cargo": '[ -z "$STUB_BUILD_SECS" ] || sleep "$STUB_BUILD_SECS"\n'
+		'[ -n "$STUB_COMPILES" ] || { echo "error: could not compile"; exit 101; }\n'
 		'mkdir -p target/release && : > target/release/bench-worker && chmod +x target/release/bench-worker',
 	"lscpu": 'echo "Model name:    Stub CPU"',
 	"nproc": "echo 4",
@@ -501,9 +502,14 @@ class BenchJobFlag(RecordsCase):
 		outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
 		return "success" if result.returncode == 0 else "failure", outputs, step_env
 
-	def build(self, compiles, sudo_fails=False, left_running=""):
+	def build(self, compiles, sudo_fails=False, left_running="", limit_secs=60, build_secs=None):
 		(self.job / "cgroup" / "cgroup.procs").write_text(left_running)
-		env = {"WORK": str(self.job / "work"), "CGROUP": str(self.job / "cgroup"), "SANDBOX": str(self.bin / "sandboxed")}
+		env = {
+			"WORK": str(self.job / "work"), "CGROUP": str(self.job / "cgroup"), "SANDBOX": str(self.bin / "sandboxed"),
+			"BUILD_TIMEOUT_SECS": str(limit_secs),
+		}
+		if build_secs is not None:
+			env["STUB_BUILD_SECS"] = str(build_secs)
 		if compiles:
 			env["STUB_COMPILES"] = "1"
 		if sudo_fails:
@@ -555,6 +561,12 @@ class BenchJobFlag(RecordsCase):
 	def test_a_submission_that_does_not_compile_is_its_own_failure(self):
 		build = self.build(compiles=False)
 		self.assertEqual(build["steps.build.outcome"], "failure")
+		self.assertIs(self.meta(build)["infrastructure_failure"], False)
+
+	def test_a_build_killed_at_the_time_limit_is_its_own_failure(self):
+		build = self.build(compiles=True, limit_secs=1, build_secs=3)
+		self.assertEqual(build["steps.build.outcome"], "failure")
+		self.assertNotIn("steps.build.outputs.compiled", build)
 		self.assertIs(self.meta(build)["infrastructure_failure"], False)
 
 	def test_a_job_that_stops_between_a_clean_build_and_the_run_is_an_infrastructure_failure(self):
