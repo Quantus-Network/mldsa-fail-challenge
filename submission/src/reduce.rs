@@ -382,8 +382,7 @@ pub fn block_radius_sq(ws: &Workspace, k: usize, n: usize, gh_factor: f64) -> f6
 		return first;
 	}
 	let log_vol: f64 = ws.r[k..k + n].iter().map(|v| 0.5 * v.ln()).sum();
-	let log_gh =
-		qp_rusty_crystals_lattice_attack::gso::log_gaussian_heuristic(n, log_vol);
+	let log_gh = qp_rusty_crystals_lattice_attack::gso::log_gaussian_heuristic(n, log_vol);
 	first.min((gh_factor * log_gh.exp()).powi(2))
 }
 
@@ -435,4 +434,3 @@ pub fn bkz_tour(
 	}
 	Some(insertions)
 }
-

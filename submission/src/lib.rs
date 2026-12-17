@@ -126,12 +126,8 @@ impl WindowReducer {
 	fn approx_bits(ws: &mut Workspace, start_potential: f64) -> f64 {
 		sync(ws);
 		let d = ws.dim();
-		let pot: f64 = ws
-			.r
-			.iter()
-			.enumerate()
-			.map(|(i, &r)| (d - 1 - i) as f64 * 0.5 * r.ln())
-			.sum();
+		let pot: f64 =
+			ws.r.iter().enumerate().map(|(i, &r)| (d - 1 - i) as f64 * 0.5 * r.ln()).sum();
 		(start_potential - pot) / core::f64::consts::LN_2
 	}
 }
@@ -149,8 +145,7 @@ impl Reducer for WindowReducer {
 		let dim = st.ws.dim();
 		let mut stop = || ctx.should_stop();
 		if !st.lll_done {
-			st.lll_done =
-				fast_lll(&mut st.ws, 0, dim, DELTA, ETA, REFRESH_OPS, &mut stop);
+			st.lll_done = fast_lll(&mut st.ws, 0, dim, DELTA, ETA, REFRESH_OPS, &mut stop);
 			if st.lll_done {
 				let lnq = (Q as f64).ln();
 				let s = st.s as f64;
@@ -159,7 +154,12 @@ impl Reducer for WindowReducer {
 				let start_pot = lnq * (s * (d - 1.0) - s * (s - 1.0) / 2.0);
 				st.last_bits = Self::approx_bits(&mut st.ws, start_pot);
 			}
-			eprintln!("[submission] lll_done={} total={:.1} eta={:.1}s", st.lll_done, st.last_bits, ctx.elapsed().as_secs_f64());
+			eprintln!(
+				"[submission] lll_done={} total={:.1} eta={:.1}s",
+				st.lll_done,
+				st.last_bits,
+				ctx.elapsed().as_secs_f64()
+			);
 			Self::lift(st, basis);
 			return if ctx.should_stop() { Step::Done } else { Step::Continue };
 		}
@@ -168,23 +168,19 @@ impl Reducer for WindowReducer {
 		let step_start = std::time::Instant::now();
 		let step_slice = std::time::Duration::from_secs(30);
 		while !ctx.should_stop() && step_start.elapsed() < step_slice {
-			let before = { sync(&mut st.ws); approx_potential(&st.ws) };
-			let _ = bkz_tour(
-				&mut st.ws,
-				st.beta,
-				DELTA,
-				ETA,
-				GH_FACTOR,
-				REFRESH_OPS,
-				&mut stop,
-			);
-			let after = { sync(&mut st.ws); approx_potential(&st.ws) };
+			let before = {
+				sync(&mut st.ws);
+				approx_potential(&st.ws)
+			};
+			let _ = bkz_tour(&mut st.ws, st.beta, DELTA, ETA, GH_FACTOR, REFRESH_OPS, &mut stop);
+			let after = {
+				sync(&mut st.ws);
+				approx_potential(&st.ws)
+			};
 			let gain_bits = (before - after) / core::f64::consts::LN_2;
 			let lnq = (Q as f64).ln();
-			let cum = (lnq * (st.s as f64)
-				* ((2 * st.s) as f64 - 1.0 - (st.s as f64 - 1.0) / 2.0)
-				- after)
-				/ core::f64::consts::LN_2;
+			let cum = (lnq * (st.s as f64) * ((2 * st.s) as f64 - 1.0 - (st.s as f64 - 1.0) / 2.0) -
+				after) / core::f64::consts::LN_2;
 			eprintln!(
 				"[submission] beta={} gain_bits={:.1} total={:.1} eta={:.1}s",
 				st.beta,
@@ -213,9 +209,5 @@ impl Reducer for WindowReducer {
 
 fn approx_potential(ws: &Workspace) -> f64 {
 	let d = ws.dim();
-	ws.r
-		.iter()
-		.enumerate()
-		.map(|(i, &r)| (d - 1 - i) as f64 * 0.5 * r.ln())
-		.sum()
+	ws.r.iter().enumerate().map(|(i, &r)| (d - 1 - i) as f64 * 0.5 * r.ln()).sum()
 }
