@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,9 +20,12 @@ spec.loader.exec_module(publish)
 class GitHub:
 	def __init__(self):
 		self.closed = []
+		self.commands = []
 		self.fail_push = False
 
 	def run(self, args, **kwargs):
+		self.commands.append(args)
+
 		class Result:
 			returncode = 0
 			stdout = "OPEN\n"
@@ -38,12 +42,17 @@ class GitHub:
 
 
 DIGEST = "ab" * 32
+ABSENT = object()
 
 
-def artifact(root, run_id, pull_request, score, bench_exit=0, sink_digest=DIGEST, sink=True):
+def artifact(
+	root, run_id, pull_request, score, bench_exit=0, sink_digest=DIGEST, sink=True,
+	infrastructure_failure=False, ran=True, report=None, subject=ABSENT, live_title="t",
+):
+	"""What the bench job uploads. `ran=False` leaves out everything the run step and the verifier write."""
 	art = root / f"artifact-{run_id}"
 	art.mkdir(exist_ok=True)
-	(art / "meta.json").write_text(json.dumps({
+	meta = {
 		"run_id": run_id,
 		"commit": f"{run_id:040x}",
 		"pr": pull_request,
@@ -55,31 +64,40 @@ def artifact(root, run_id, pull_request, score, bench_exit=0, sink_digest=DIGEST
 		"seed": "s",
 		"bench_exit": bench_exit,
 		"smoke": False,
-		"run_url": "http://example",
-	}))
-	(art / "score.json").write_text(json.dumps({
-		"status": "accepted",
-		"score_bits": score,
-		"first_over_gh": 2.0,
-		"effective_block_size": 3.0,
-		"basis_bytes": 12,
-		"basis_digest": DIGEST,
-	}))
-	if sink:
-		(art / "sink.json").write_text(json.dumps({
-			"budget_secs": 1.0,
-			"start_secs": 0.01,
-			"snapshots": 3,
-			"rejected": 0,
-			"last_snapshot_secs": 0.9,
-			"basis_digest": sink_digest,
+		"run_url": f"http://example/runs/{run_id}",
+	}
+	if infrastructure_failure is not ABSENT:
+		meta["infrastructure_failure"] = infrastructure_failure
+	(art / "meta.json").write_text(json.dumps(meta))
+	if ran:
+		(art / "score.json").write_text(json.dumps({
+			"status": "accepted",
+			"score_bits": score,
+			"first_over_gh": 2.0,
+			"effective_block_size": 3.0,
 			"basis_bytes": 12,
-			"ended": "eof",
+			"basis_digest": DIGEST,
 		}))
-	(art / "report.json").write_text("{}")
+		if sink:
+			(art / "sink.json").write_text(json.dumps({
+				"budget_secs": 1.0,
+				"start_secs": 0.01,
+				"snapshots": 3,
+				"rejected": 0,
+				"last_snapshot_secs": 0.9,
+				"basis_digest": sink_digest,
+				"basis_bytes": 12,
+				"ended": "eof",
+			}))
+		(art / "report.json").write_text(json.dumps({} if report is None else report))
 	(art / "SUBMISSION.toml").write_text("")
+	if subject is ABSENT:
+		subject = f"PR #{pull_request}: t\n"
+	if subject is not None:
+		(art / "subject.txt").write_text(subject)
+	# What `gh pr view` says when the run is published, hours after the label.
 	pr_path = root / f"pr-{run_id}.json"
-	pr_path.write_text(json.dumps({"title": "t", "author": {"login": "a"}}))
+	pr_path.write_text(json.dumps({"title": live_title, "author": {"login": "a"}}))
 	return art, pr_path
 
 
@@ -280,6 +298,137 @@ class SchemaMigration(RecordsCase):
 			self.fold(2, 9, 1.0)
 		self.assertEqual((self.records / "index.json").read_text(), newer)
 		self.assertFalse((self.records / "runs").exists())
+
+
+class InfrastructureFailure(RecordsCase):
+	"""A job that stopped before the run started, through no fault of the submission, leaves no trace in the records."""
+
+	def unrecorded(self, run_id, pull_request):
+		return self.fold(run_id, pull_request, 0.0, infrastructure_failure=True, ran=False)
+
+	def test_it_is_not_written_to_the_records(self):
+		decision = self.unrecorded(401, 20)
+		self.assertEqual(decision["status"], "infrastructure-failure")
+		self.assertEqual(list(self.records.iterdir()), [])
+
+		self.fold(402, 21, 100.0)
+		before = (self.records / "index.json").read_bytes()
+		self.github.commands.clear()
+		self.unrecorded(403, 20)
+		self.assertEqual((self.records / "index.json").read_bytes(), before)
+		self.assertEqual([p.name for p in (self.records / "runs").iterdir()], ["402.json"])
+		self.assertEqual([c for c in self.github.commands if c[0] == "git"], [])
+
+	def test_it_leaves_the_pull_request_open(self):
+		self.unrecorded(401, 20)
+		self.assertEqual(self.github.closed, [])
+		self.assertEqual(self.github.commands, [])
+
+	def test_its_comment_says_to_apply_the_run_label_again(self):
+		comment = self.unrecorded(401, 20)["comment"]
+		self.assertIn("http://example/runs/401", comment)
+		self.assertIn("before the submission ran", comment)
+		self.assertIn("Nothing was recorded", comment)
+		self.assertIn("apply the `run` label again", comment)
+
+	def test_it_still_reports_the_pending_promotion_of_another_pull_request(self):
+		self.fold(402, 21, 100.0)
+		decision = self.unrecorded(403, 20)
+		self.assertTrue(decision["promote"])
+		self.assertEqual(decision["record_id"], "402")
+		self.assertEqual(decision["record_commit"], f"{402:040x}")
+
+	def test_a_submission_that_did_not_build_is_still_a_failed_run(self):
+		"""No score and no sink, but the flag says the submission's own build is what failed."""
+		decision = self.fold(404, 20, 0.0, infrastructure_failure=False, ran=False)
+		self.assertEqual(decision["status"], "failed")
+		self.assertEqual([(r["id"], r["status"]) for r in self.index()["runs"]], [("404", "failed")])
+		self.assertIn(20, self.github.closed)
+
+	def test_a_missing_or_malformed_flag_stops_publication(self):
+		for run_id, flag in enumerate([ABSENT, None, "false", 0, 1, []], start=410):
+			with self.subTest(flag=flag), self.assertRaises(RuntimeError):
+				self.fold(run_id, 20, 100.0, infrastructure_failure=flag)
+		self.assertEqual(list(self.records.iterdir()), [])
+		self.assertEqual(self.github.closed, [])
+
+	def test_a_flagged_artifact_that_was_scored_stops_publication(self):
+		with self.assertRaises(RuntimeError):
+			self.fold(420, 20, 100.0, infrastructure_failure=True)
+		art, pr_path = artifact(self.root, 421, 20, 0.0, infrastructure_failure=True, ran=False)
+		(art / "sink.json").write_text("{}")
+		with self.assertRaises(RuntimeError):
+			publish.fold(art, self.records, pr_path, 0.0)
+		self.assertEqual(list(self.records.iterdir()), [])
+		self.assertEqual(self.github.closed, [])
+
+	def test_the_next_run_of_that_pull_request_is_recorded(self):
+		self.fold(402, 21, 100.0)
+		self.unrecorded(403, 20)
+		decision = self.fold(405, 20, 50.0)
+		self.assertEqual(decision["status"], "accepted")
+		self.assertEqual([r["id"] for r in self.index()["runs"]], ["405", "402"])
+		self.assertIn(20, self.github.closed)
+
+	def test_a_second_attempt_of_the_same_run_is_recorded(self):
+		"""Unlike a recorded run, an unrecorded one does not pin its run id."""
+		self.unrecorded(403, 20)
+		decision = self.fold(403, 20, 50.0)
+		self.assertEqual(decision["status"], "accepted")
+		self.assertEqual([r["id"] for r in self.index()["runs"]], ["403"])
+
+
+class DisplayText(RecordsCase):
+	"""Contestant text on the board: the title as it was when the label went on, and no free-form termination."""
+
+	def run_of(self, run_id):
+		return json.loads((self.records / "runs" / f"{run_id}.json").read_text())
+
+	def test_the_title_is_the_one_in_the_submission_commit(self):
+		self.fold(501, 15, 100.0, subject="PR #15: Faster BKZ tours\n", live_title="Edited after the label")
+		self.assertEqual(self.run_of(501)["title"], "Faster BKZ tours")
+		self.assertEqual(self.index()["runs"][0]["title"], "Faster BKZ tours")
+
+	def test_a_subject_that_does_not_name_this_pull_request_gives_no_title(self):
+		subjects = [
+			None,
+			"",
+			"Faster BKZ tours\n",
+			"PR #16: Faster BKZ tours\n",
+			"PR #1: Faster BKZ tours\n",
+			"PR #15:Faster BKZ tours\n",
+			"PR #15: \n",
+			"PR #15: Faster\nBKZ tours\n",
+			"PR #15: " + "x" * (publish.MAX_TEXT + 1) + "\n",
+		]
+		for run_id, subject in enumerate(subjects, start=510):
+			with self.subTest(subject=subject):
+				decision = self.fold(run_id, 15, 1.0, subject=subject, live_title="Edited after the label")
+				self.assertEqual(decision["status"], "accepted")
+				self.assertIsNone(self.run_of(run_id)["title"])
+
+	def test_only_the_termination_values_of_the_harness_are_kept(self):
+		kept = ["Deadline", "Overrun", "Watchdog", "Done", "Cancelled", "MaxSteps", "ReducerPanicked"]
+		dropped = ["deadline", "Deadline ", "", "<b>Deadline</b>", "x" * 100, 5, True, None, ["Deadline"], {"Deadline": 1}]
+		for run_id, value in enumerate(kept + dropped, start=530):
+			with self.subTest(termination=value):
+				self.fold(run_id, 15, 1.0, report={"termination": value, "counted_steps": 3})
+				expected = value if value in kept and type(value) is str else None
+				self.assertEqual(
+					self.run_of(run_id)["self_reported"],
+					{"termination": expected, "counted_steps": 3, "elapsed_secs": None},
+				)
+
+	def test_the_termination_list_matches_the_harness(self):
+		"""`Termination` is serialized by its variant names; a new variant must be added to publish.py too."""
+		source = (Path(__file__).parents[2] / "lattice-attack" / "src" / "harness.rs").read_text()
+		found = re.search(r"((?:#\[[^\n]*\]\n)+)pub enum Termination \{\n(.*?)\n\}", source, re.DOTALL)
+		self.assertIsNotNone(found)
+		attributes, body = found.groups()
+		self.assertNotIn("serde(", attributes)
+		lines = [line.strip() for line in body.splitlines() if not line.strip().startswith("///")]
+		self.assertTrue(all(re.fullmatch(r"\w+,", line) for line in lines), lines)
+		self.assertEqual(sorted(line[:-1] for line in lines), sorted(publish.TERMINATIONS))
 
 
 if __name__ == "__main__":

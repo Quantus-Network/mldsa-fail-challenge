@@ -151,6 +151,7 @@ jobs:
       # Contestant output reaches the job log only between stop-commands
       # markers, so it cannot issue workflow commands.
       - name: Build the submission (sandboxed)
+        id: build
         run: |
           cd "$WORK/src"
           guard=$(openssl rand -hex 16)
@@ -266,8 +267,11 @@ jobs:
           esac
           test -s trusted/score.json
 
-      # Always written, so that publish can record a failed run against its
-      # pull request even when an earlier step aborted.
+      # Always written, so that publish can tell what happened even when an
+      # earlier step aborted. A job that stopped before the run step started,
+      # in any step but the submission's own build, is an infrastructure
+      # failure: publish does not record it and leaves the pull request open.
+      # Any other failure is recorded as a failed run.
       - name: Record metadata
         if: always()
         env:
@@ -278,10 +282,13 @@ jobs:
           DRAND_RANDOMNESS: ${{ steps.seed.outputs.randomness }}
           SEED: ${{ steps.seed.outputs.seed }}
           BENCH_EXIT: ${{ steps.run.outputs.exit }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
           RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
           SMOKE: ${{ inputs.n != '' || inputs.secs != '' }}
         run: |
           mkdir -p trusted
+          infrastructure_failure=false
+          if [ -z "$STARTED" ] && [ "$BUILD_OUTCOME" != failure ]; then infrastructure_failure=true; fi
           jq -n \
             --arg commit "$COMMIT" \
             --argjson pr "$PR_INPUT" \
@@ -295,18 +302,26 @@ jobs:
             --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)" \
             --argjson vcpus "$(nproc)" \
             --argjson bench_exit "${BENCH_EXIT:-null}" \
+            --argjson infrastructure_failure "$infrastructure_failure" \
             --arg run_id "$GITHUB_RUN_ID" \
             --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson smoke "$SMOKE" \
             '{commit: $commit, pr: $pr, started: $started, finished: $finished, budget_secs: $budget_secs,
               drand: {round: $drand_round, randomness: $drand_randomness}, seed: $seed,
               runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
-              bench_exit: $bench_exit, run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
+              bench_exit: $bench_exit, infrastructure_failure: $infrastructure_failure,
+              run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
             > trusted/meta.json
           # From the object store, never the working tree, and bounded.
           toml=HEAD:submission/SUBMISSION.toml
           if git cat-file -e "$toml" 2>/dev/null && [ "$(git cat-file -s "$toml")" -le 65536 ]; then
             git cat-file blob "$toml" > trusted/SUBMISSION.toml
+          fi
+          # The pull request title as intake wrote it when the label went on:
+          # the commit's subject, `PR #<n>: <title>`. Also from the object
+          # store and bounded.
+          if size=$(git cat-file -s HEAD 2>/dev/null) && [ "$size" -le 65536 ]; then
+            git log -1 --format=%s HEAD > trusted/subject.txt
           fi
           if [ -s trusted/score.json ]; then
             {
@@ -374,7 +389,8 @@ jobs:
         id: fold
         run: |
           pr=$(jq -r .pr artifact/meta.json)
-          gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author,title > pr.json
+          # The author only: the title is the one in the submission commit.
+          gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author > pr.json
           python3 .github/scripts/publish.py fold artifact records pr.json "${{ vars.PROMOTION_MARGIN_BITS || '10000' }}" > decision.json
           jq . decision.json
           {

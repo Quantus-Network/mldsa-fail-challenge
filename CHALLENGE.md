@@ -126,8 +126,10 @@ sandbox is killed.
    committed to `main` and your name goes on the board at
    [mldsa.fail](https://mldsa.fail).
    The pull request is then closed. A smoke test leaves it open, and so does
-   a publication that did not finish. Merging the pull request is not how a
-   record lands on `main`.
+   a publication that did not finish. If the benchmark job stops before your
+   code runs, in any step but the build of your crate, nothing is recorded:
+   the pull request stays open and a maintainer applies the `run` label
+   again. Merging the pull request is not how a record lands on `main`.
 
 ## Dependencies and sandbox
 
