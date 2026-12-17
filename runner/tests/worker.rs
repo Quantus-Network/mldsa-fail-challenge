@@ -72,7 +72,7 @@ fn a_served_reducer_runs_under_the_harness_like_a_local_one() {
 	let mut expected = inst.start_basis();
 	expected.rows.reverse();
 	assert_eq!(r.basis.unwrap(), expected);
-	assert!(r.result.is_ok());
+	assert!(matches!(r.result, Some(Ok(_))), "{:?}", r.result);
 	served.join().unwrap().unwrap();
 }
 

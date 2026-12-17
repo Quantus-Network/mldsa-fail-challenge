@@ -153,7 +153,7 @@ fn main() -> ExitCode {
 			failed = true;
 		}
 	}
-	if report.result.is_ok() && !failed {
+	if matches!(report.result, Some(Ok(_))) && !failed {
 		ExitCode::SUCCESS
 	} else {
 		ExitCode::from(1)

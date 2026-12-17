@@ -9,6 +9,7 @@
 //! ```text
 //! bench --seed HEX --secs S --basis OUT|- [--n N --m M] [--worker PATH]
 //!       [--snapshot-secs 30] [--report FILE] [--events FILE] [--trace]
+//!       [--skip-final-verify]
 //! ```
 //!
 //! `--worker` is the worker to start, by default `bench-worker` beside this
@@ -20,6 +21,11 @@
 //! counted basis (atomically replaced every `--snapshot-secs` and once more
 //! at the end). The clock starts when the process does, before the worker
 //! is started. Exits non-zero unless the final scored basis was delivered.
+//!
+//! After the budget the host verifies the final basis in-process and exits 1
+//! if it was rejected. `--skip-final-verify` leaves that to the trusted
+//! verifier: the report's `result` is then `null` and the exit code says
+//! only that the run ended and the final basis was delivered.
 
 use std::{
 	fs::{self, File},
@@ -41,7 +47,8 @@ use runner::{
 
 const USAGE: &str = "usage:
   bench --seed HEX --secs S --basis OUT|- [--n N --m M] [--worker PATH]
-        [--snapshot-secs 30] [--report FILE] [--events FILE] [--trace]";
+        [--snapshot-secs 30] [--report FILE] [--events FILE] [--trace]
+        [--skip-final-verify]";
 
 fn main() -> ExitCode {
 	let started = Instant::now();
@@ -81,7 +88,15 @@ fn bench(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
 		}
 	}
 	let report = result?;
-	Ok(if report.result.is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+	Ok(ExitCode::from(exit_code(&report)))
+}
+
+/// 1 if the host verified the final basis and rejected it, else 0.
+fn exit_code(report: &Report) -> u8 {
+	match report.result {
+		Some(Err(_)) => 1,
+		Some(Ok(_)) | None => 0,
+	}
 }
 
 /// Runs the reducer `make` builds from the starting basis under a budget
@@ -99,6 +114,7 @@ fn bench_with<R: Reducer + 'static>(
 	budget.start = Some(started);
 	budget.trace = flags.get("trace").is_some();
 	budget.include_basis = false;
+	budget.verify_final = flags.get("skip-final-verify").is_none();
 
 	let mut snapshots = match flags.required("basis")? {
 		"-" => SnapshotWriter::stream(BufWriter::with_capacity(1 << 20, io::stdout().lock()))
@@ -217,7 +233,7 @@ mod tests {
 		thread,
 	};
 
-	use qp_rusty_crystals_lattice_attack::{Reducer, Step, StepContext, Termination};
+	use qp_rusty_crystals_lattice_attack::{Reducer, Rejection, Step, StepContext, Termination};
 	use runner::stream::{max_frame_len, read_header, read_snapshot};
 
 	use super::*;
@@ -312,5 +328,63 @@ mod tests {
 		assert!(took < Duration::from_secs(2), "{took:?}");
 		assert!(out.is_file());
 		fs::remove_file(out).unwrap();
+	}
+
+	/// Runs `bench_with` on a small instance for 0.1 s with `extra` flags,
+	/// writing the basis (and anything else `extra` names) under `tag`.
+	fn run_small(tag: &str, extra: &[&str]) -> Report {
+		let out = std::env::temp_dir().join(format!("bench-{tag}-{}.bin", std::process::id()));
+		let mut args = vec![
+			"--seed".to_string(),
+			"ab".repeat(32),
+			"--secs".into(),
+			"0.1".into(),
+			"--n".into(),
+			"8".into(),
+			"--m".into(),
+			"6".into(),
+			"--basis".into(),
+			out.to_str().unwrap().into(),
+		];
+		args.extend(extra.iter().map(|s| s.to_string()));
+		let flags = Flags::parse(args.into_iter(), USAGE).unwrap();
+		let report = bench_with(&flags, Instant::now(), |_| Ok(Swapper)).unwrap();
+		fs::remove_file(out).unwrap();
+		report
+	}
+
+	#[test]
+	fn skip_final_verify_flag_leaves_result_empty() {
+		let report = run_small("skip", &["--skip-final-verify"]);
+		assert_eq!(report.result, None);
+		assert_eq!(report.termination, Termination::Deadline);
+	}
+
+	#[test]
+	fn final_basis_is_verified_by_default() {
+		let report = run_small("verify", &[]);
+		assert!(matches!(report.result, Some(Ok(_))), "{:?}", report.result);
+	}
+
+	#[test]
+	fn report_json_has_null_result_and_the_fields_publish_reads() {
+		let path = std::env::temp_dir().join(format!("bench-report-{}.json", std::process::id()));
+		run_small("report", &["--skip-final-verify", "--report", path.to_str().unwrap()]);
+		let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+		fs::remove_file(path).unwrap();
+		assert_eq!(json["result"], serde_json::Value::Null);
+		assert_eq!(json["termination"], "Deadline");
+		assert!(json["counted_steps"].as_u64().is_some(), "{json}");
+		assert!(json["elapsed_secs"].as_f64().is_some(), "{json}");
+	}
+
+	#[test]
+	fn exit_code_follows_the_result() {
+		let mut report = run_small("exit", &[]);
+		assert_eq!(exit_code(&report), 0, "{:?}", report.result);
+		report.result = None;
+		assert_eq!(exit_code(&report), 0);
+		report.result = Some(Err(Rejection::NotInLattice { row: 0 }));
+		assert_eq!(exit_code(&report), 1);
 	}
 }

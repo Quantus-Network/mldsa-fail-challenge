@@ -157,7 +157,7 @@ mod tests {
 				&mut NullObserver,
 			);
 			assert_eq!(report.termination, Termination::Done, "{delta} {eta}");
-			assert!(report.result.is_ok());
+			assert!(matches!(report.result, Some(Ok(_))));
 		}
 	}
 

@@ -22,7 +22,7 @@ fn lll_completes_and_verifies_at_d_400() {
 	budget.trace = false;
 	let report = run(&inst, Lll::default(), &budget, &mut NullObserver);
 	assert_eq!(report.termination, Termination::Done, "{:?}", report.termination);
-	let score = report.result.unwrap();
+	let score = report.result.unwrap().unwrap();
 	eprintln!("d=400 LLL: {:.1} bits in {:.1}s", score.score_bits, report.elapsed_secs);
 	assert!(score.score_bits > 50_000.0, "{}", score.score_bits);
 	// LLL cannot beat the q-vectors at this dimension, so the first row stays
@@ -49,6 +49,6 @@ fn full_ml_dsa_44_timed_run_produces_a_verified_report() {
 	budget.include_basis = false;
 	let report = run(&inst, ProgressiveBkz::new(10, 40), &budget, &mut NullObserver);
 	assert!(report.counted_steps >= 1, "{:?}", report.termination);
-	assert!(report.result.is_ok(), "{:?}", report.result);
+	assert!(matches!(report.result, Some(Ok(_))), "{:?}", report.result);
 	assert!(report.score_bits().unwrap() > 0.0);
 }
