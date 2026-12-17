@@ -161,6 +161,9 @@ pub struct Budget {
 	pub trace_min_interval: Duration,
 	/// Attach the final basis to the report so it can be re-verified offline.
 	pub include_basis: bool,
+	/// Verify the final basis before returning. Without it the report's
+	/// `result` is `None`, for a caller that has the basis scored elsewhere.
+	pub verify_final: bool,
 	/// Set to `true` from anywhere to stop the run after the current step.
 	/// Shared by clones of this budget; the harness itself never writes it.
 	pub cancel: Arc<AtomicBool>,
@@ -182,7 +185,7 @@ pub const STEP_HISTORY: usize = 1 << 16;
 
 impl Budget {
 	/// Defaults: 5 s grace, soft margin of 50 ms plus 0.5 % of `wall` (at most
-	/// a quarter of it), tracing on, basis included.
+	/// a quarter of it), tracing on, basis included, final basis verified.
 	pub fn new(wall: Duration) -> Self {
 		let wall = wall.min(MAX_WALL);
 		Budget {
@@ -194,6 +197,7 @@ impl Budget {
 			trace: true,
 			trace_min_interval: Duration::ZERO,
 			include_basis: true,
+			verify_final: true,
 			cancel: Arc::new(AtomicBool::new(false)),
 		}
 	}
@@ -241,14 +245,15 @@ pub struct Report {
 	/// The newest [`STEP_HISTORY`] steps, in order.
 	pub steps: Vec<StepEvent>,
 	pub counted_steps: u64,
-	/// Verifier output on the final counted snapshot.
-	pub result: Result<Score, Rejection>,
+	/// Verifier output on the final counted snapshot; `None` when
+	/// [`Budget::verify_final`] was off.
+	pub result: Option<Result<Score, Rejection>>,
 	pub basis: Option<Basis>,
 }
 
 impl Report {
 	pub fn score_bits(&self) -> Option<f64> {
-		self.result.as_ref().ok().map(|s| s.score_bits)
+		self.result.as_ref()?.as_ref().ok().map(|s| s.score_bits)
 	}
 }
 
@@ -325,7 +330,7 @@ impl Observer for StderrObserver {
 
 	fn on_finish(&mut self, r: &Report) {
 		match &r.result {
-			Ok(s) => eprintln!(
+			Some(Ok(s)) => eprintln!(
 				"[finish] {:?} after {:.2}s, {} steps: score {:.2} bits, β_eff {}, |b1|={:.1} ({:.2}×GH), slope {:.4}",
 				r.termination,
 				r.elapsed_secs,
@@ -336,8 +341,12 @@ impl Observer for StderrObserver {
 				s.first_over_gh,
 				s.slope
 			),
-			Err(e) => eprintln!(
+			Some(Err(e)) => eprintln!(
 				"[finish] {:?} after {:.2}s, {} steps: REJECTED: {e}",
+				r.termination, r.elapsed_secs, r.counted_steps
+			),
+			None => eprintln!(
+				"[finish] {:?} after {:.2}s, {} steps: final basis not verified",
 				r.termination, r.elapsed_secs, r.counted_steps
 			),
 		}
@@ -435,7 +444,8 @@ struct Snapshot {
 	basis: Arc<Basis>,
 }
 
-/// Run `reducer` on `instance` under `budget` and verify the result.
+/// Run `reducer` on `instance` under `budget` and, unless
+/// [`Budget::verify_final`] is off, verify the result.
 pub fn run<R: Reducer + 'static>(
 	instance: &Instance,
 	mut reducer: R,
@@ -574,7 +584,7 @@ pub fn run<R: Reducer + 'static>(
 		None => (0, instance.start_basis()),
 	};
 	observer.on_snapshot(steps_applied, &last_good, true);
-	let result = verify(instance, &last_good);
+	let result = budget.verify_final.then(|| verify(instance, &last_good));
 	let report = Report {
 		instance: instance.descriptor(),
 		reducer: name,
@@ -730,7 +740,7 @@ mod tests {
 		assert!(r.counted_steps >= 1, "{}", r.counted_steps);
 		assert!(r.steps.iter().all(|s| s.counted));
 		assert!(r.steps.iter().any(|s| s.approx_score_bits.is_some()));
-		assert!(r.result.is_ok());
+		assert!(matches!(r.result, Some(Ok(_))));
 		assert!(r.elapsed_secs < 0.5);
 		assert_eq!(r.basis.as_ref().unwrap().len(), inst.dim());
 	}
@@ -818,7 +828,7 @@ mod tests {
 		let mut expected = inst.start_basis();
 		expected.rows.reverse();
 		assert_eq!(r.basis.unwrap(), expected);
-		assert!(r.result.is_ok());
+		assert!(matches!(r.result, Some(Ok(_))));
 	}
 
 	#[test]
@@ -1014,7 +1024,7 @@ mod tests {
 		let mut expected = inst.start_basis();
 		expected.rows.reverse();
 		assert_eq!(r.basis.unwrap(), expected);
-		assert!(r.result.is_ok());
+		assert!(matches!(r.result, Some(Ok(_))));
 	}
 
 	#[test]
@@ -1050,8 +1060,49 @@ mod tests {
 		let inst = instance();
 		let r = run(&inst, Cheater, &budget(1_000), &mut NullObserver);
 		assert_eq!(r.termination, Termination::Done);
-		assert_eq!(r.result, Err(Rejection::NotInLattice { row: 0 }));
+		assert_eq!(r.result, Some(Err(Rejection::NotInLattice { row: 0 })));
 		assert!(r.score_bits().is_none());
+	}
+
+	#[test]
+	fn skipping_final_verification_leaves_result_empty() {
+		let inst = instance();
+		let mut b = budget(5_000);
+		b.verify_final = false;
+		let mut obs = Snapshots::default();
+		let r = run(&inst, DoneAfter(3), &b, &mut obs);
+		assert_eq!(r.result, None);
+		assert!(r.score_bits().is_none());
+		assert_eq!(r.termination, Termination::Done);
+		assert_eq!(r.counted_steps, 3);
+		// The final basis is still delivered, once more with `last == true`.
+		let mut expected = inst.start_basis();
+		expected.rows.reverse();
+		assert_eq!(obs.0.last(), Some(&(3, expected.clone())));
+		assert_eq!(r.basis, Some(expected));
+	}
+
+	#[test]
+	fn skipping_final_verification_does_not_judge_an_invalid_basis() {
+		let inst = instance();
+		let mut b = budget(1_000);
+		b.verify_final = false;
+		let r = run(&inst, Cheater, &b, &mut NullObserver);
+		assert_eq!(r.termination, Termination::Done);
+		assert_eq!(r.result, None);
+	}
+
+	#[test]
+	fn report_without_result_round_trips_as_null() {
+		let inst = instance();
+		let mut b = budget(5_000);
+		b.max_steps = Some(2);
+		b.verify_final = false;
+		let r = run(&inst, Swapper, &b, &mut NullObserver);
+		let json = serde_json::to_value(&r).unwrap();
+		assert_eq!(json["result"], serde_json::Value::Null);
+		let back: Report = serde_json::from_value(json).unwrap();
+		assert_eq!(back, r);
 	}
 
 	#[test]

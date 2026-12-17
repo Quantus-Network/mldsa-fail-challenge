@@ -146,6 +146,9 @@ thing judged: nothing in your sandbox holds that stream. Return when
 As in the key-recovery track: the build uses `main`'s `Cargo.lock` with
 `--locked --offline`, so adding a dependency to `forgery-submission/Cargo.toml`
 fails the build until that dependency is on `main`. Your crate is built and run
-as an unprivileged user with no network access, and the scored `z` is produced
-only by returning it from `Forger::step`; the trusted sink writes the scored
-file, and the trusted `runner forge-verify` judges it.
+as an unprivileged user with no network access, inside a cgroup that allows at
+most 4,096 processes and threads together and the machine's total memory less
+2 GiB, with no swap. The build is killed if it takes longer than 15 minutes.
+Only the first 16 MiB written to standard error is kept. The scored `z` is
+produced only by returning it from `Forger::step`; the trusted sink writes the
+scored file, and the trusted `runner forge-verify` judges it.

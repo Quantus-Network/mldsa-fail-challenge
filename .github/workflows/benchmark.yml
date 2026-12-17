@@ -73,6 +73,13 @@ env:
   # so the contestant can neither leave it nor touch its control files).
   # Killing it ends every process in it, whatever it forked.
   CGROUP: /sys/fs/cgroup/contestant
+  # Sandbox limits, stated in CHALLENGE.md. Processes and threads together;
+  # memory is the machine's total less this reserve for the trusted steps,
+  # with no swap; bench's stderr beyond the first bytes is counted, not kept.
+  SANDBOX_PIDS_MAX: 4096
+  SANDBOX_MEM_RESERVE_MIB: 2048
+  SANDBOX_LOG_MAX_BYTES: 16777216
+  BUILD_TIMEOUT_SECS: 900
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -120,7 +127,10 @@ jobs:
           sudo useradd --system --create-home --shell /usr/sbin/nologin contestant
           sudo iptables -I OUTPUT -m owner --uid-owner contestant -j REJECT
           sudo ip6tables -I OUTPUT -m owner --uid-owner contestant -j REJECT
-          chmod o+x "$HOME" && chmod -R a+rX "$HOME/.rustup"
+          # The toolchain is copied out of $HOME, which the sandbox cannot enter.
+          sudo cp -r --preserve=mode "$(rustc --print sysroot)" /opt/rust
+          sudo chmod -R a+rX,go-w /opt/rust
+          if sudo -u contestant test -x "$HOME"; then echo "the sandbox user can enter $HOME"; exit 1; fi
           sudo mkdir -p "$WORK/src" "$WORK/.cargo"
           sudo rsync -a --exclude target --exclude .git ./ "$WORK/src/"
           sudo cp -r "$HOME/.cargo/registry" "$WORK/.cargo/registry"
@@ -128,13 +138,33 @@ jobs:
           # the sandbox: the build writes only to target/ and its CARGO_HOME.
           sudo mkdir "$WORK/src/target"
           sudo chown -R contestant:contestant "$WORK/.cargo" "$WORK/src/target"
-          sudo mkdir "$CGROUP"
+          mem_total_mib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 ))
+          mem_max=$(( (mem_total_mib - SANDBOX_MEM_RESERVE_MIB) * 1024 * 1024 ))
+          test "$mem_max" -gt 0
+          # Creates the cgroup with its limits, or fails: run here and again
+          # after the build, so the run starts with fresh accounting.
+          sudo tee /usr/local/bin/sandbox-cgroup >/dev/null <<EOF
+          #!/bin/sh
+          set -eu
+          mkdir "$CGROUP"
+          for c in pids memory; do
+            grep -qw "\$c" "$CGROUP/cgroup.controllers" || { echo "cgroup controller \$c is not available" >&2; exit 1; }
+          done
+          echo $SANDBOX_PIDS_MAX > "$CGROUP/pids.max"
+          echo $mem_max > "$CGROUP/memory.max"
+          echo 0 > "$CGROUP/memory.swap.max"
+          test "\$(cat "$CGROUP/pids.max")" = $SANDBOX_PIDS_MAX
+          test "\$(cat "$CGROUP/memory.max")" = $mem_max
+          test "\$(cat "$CGROUP/memory.swap.max")" = 0
+          echo "sandbox cgroup: pids.max $SANDBOX_PIDS_MAX, memory.max $mem_max bytes, memory.swap.max 0"
+          EOF
+          sudo chmod 755 /usr/local/bin/sandbox-cgroup
+          sudo /usr/local/bin/sandbox-cgroup
           test -f "$CGROUP/cgroup.kill"
-          toolchain_bin=$(dirname "$(rustup which cargo)")
           sudo tee /usr/local/bin/sandboxed >/dev/null <<EOF
           #!/bin/sh
           echo \$\$ > "$CGROUP/cgroup.procs"
-          exec sudo -u contestant env HOME=/home/contestant PATH="$toolchain_bin:/usr/bin:/bin" RUSTUP_HOME="$HOME/.rustup" CARGO_HOME="$WORK/.cargo" "\$@"
+          exec sudo -u contestant env HOME=/home/contestant PATH="/opt/rust/bin:/usr/bin:/bin" CARGO_HOME="$WORK/.cargo" "\$@"
           EOF
           sudo chmod 755 /usr/local/bin/sandboxed
           echo "SANDBOX=sudo /usr/local/bin/sandboxed" >> "$GITHUB_ENV"
@@ -149,18 +179,30 @@ jobs:
           sudo /usr/local/bin/sandboxed sh -c 'test "$(cat /proc/self/cgroup)" = "0::/contestant" && ! echo 0 > '"$CGROUP"'/cgroup.freeze 2>/dev/null && echo "cgroup confined"'
 
       # Contestant output reaches the job log only between stop-commands
-      # markers, so it cannot issue workflow commands.
+      # markers, so it cannot issue workflow commands, and only as a
+      # byte-bounded excerpt: one endless line could wedge the runner.
       - name: Build the submission (sandboxed)
+        id: build
         run: |
           cd "$WORK/src"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          $SANDBOX cargo build --release --locked --offline -p bench-worker --features submission 2>&1 | tail -n 40
+          $SANDBOX timeout -s KILL "$BUILD_TIMEOUT_SECS" cargo build --release --locked --offline -p bench-worker --features submission 2>&1 | tail -c 16384
           echo "::$guard::"
           test -x "$WORK/src/target/release/bench-worker"
+          # The submission compiled: a failure from here on is not its own.
+          echo "compiled=true" >> "$GITHUB_OUTPUT"
           # Nothing a build script started survives into the run.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           test -z "$(cat "$CGROUP/cgroup.procs")"
+
+      - name: Reset the sandbox cgroup
+        run: |
+          # Created again, so that the peak memory printed after the run is
+          # the run's own. A failure here is not the submission's.
+          echo "build peak memory: $(cat "$CGROUP/memory.peak") bytes"
+          sudo rmdir "$CGROUP"
+          sudo /usr/local/bin/sandbox-cgroup
 
       - name: Derive the seed from drand
         id: seed
@@ -201,32 +243,41 @@ jobs:
           # holds the stream or a path to the scored file. The sink's clock
           # starts when the stream's header arrives, and it writes
           # trusted/basis.bin at its deadline whatever the sandbox does next.
-          mkfifo -m 600 trusted/snapshots
+          # Both FIFOs live outside trusted/, which is uploaded whole: a FIFO
+          # left there by a step that failed midway would stall the upload.
+          mkfifo -m 600 "$RUNNER_TEMP/snapshots" "$RUNNER_TEMP/stderr"
           # shellcheck disable=SC2086
           target/release/runner sink --seed "$SEED" --secs "$SECS" $instance_flags \
             --basis trusted/basis.bin --meta trusted/sink.json \
-            < trusted/snapshots > trusted/sink.log 2>&1 &
+            < "$RUNNER_TEMP/snapshots" > trusted/sink.log 2>&1 &
           sink_pid=$!
+          # bench's stderr, through a second FIFO: the first bytes are kept,
+          # the rest is read and counted, so an honest writer never meets a
+          # closed pipe and a flood never reaches the disk.
+          { head -c "$SANDBOX_LOG_MAX_BYTES" > trusted/bench.log; wc -c > "$RUNNER_TEMP/stderr-dropped"; } < "$RUNNER_TEMP/stderr" &
+          log_pid=$!
           # shellcheck disable=SC2086
           timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
             target/release/bench --seed "$SEED" --secs "$SECS" $instance_flags \
             --basis - --worker /usr/local/bin/sandboxed-worker \
             --report trusted/report.json --events trusted/events.jsonl \
-            > trusted/snapshots 2> trusted/bench.log &
+            > "$RUNNER_TEMP/snapshots" 2> "$RUNNER_TEMP/stderr" &
           bench_pid=$!
 
           wait $bench_pid && status=0 || status=$?
           echo "bench exit $status"
           echo "exit=$status" >> "$GITHUB_OUTPUT"
           echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
-          rm -f trusted/snapshots
           # Ends whatever is left in the sandbox: the host cannot signal a
           # worker started through sudo.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           wait $sink_pid && sink_status=0 || sink_status=$?
+          wait $log_pid
+          echo "bench stderr: $(stat -c %s trusted/bench.log) bytes kept in bench.log, $(cat "$RUNNER_TEMP/stderr-dropped") dropped"
+          echo "sandbox peak memory: $(cat "$CGROUP/memory.peak") bytes; $(grep '^oom_kill ' "$CGROUP/memory.events"); process limit hit $(awk '$1 == "max" {print $2}' "$CGROUP/pids.events") times"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          tail -n 5 trusted/bench.log || true
+          tail -c 4096 trusted/bench.log || true
           echo "::$guard::"
           cat trusted/sink.log
           test "$sink_status" -eq 0
@@ -266,8 +317,11 @@ jobs:
           esac
           test -s trusted/score.json
 
-      # Always written, so that publish can record a failed run against its
-      # pull request even when an earlier step aborted.
+      # Always written, so that publish can tell what happened even when an
+      # earlier step aborted. A job that stopped before the run step started,
+      # for any reason but the submission failing to compile, is an
+      # infrastructure failure: publish does not record it and leaves the pull
+      # request open. Any other failure is recorded as a failed run.
       - name: Record metadata
         if: always()
         env:
@@ -278,10 +332,18 @@ jobs:
           DRAND_RANDOMNESS: ${{ steps.seed.outputs.randomness }}
           SEED: ${{ steps.seed.outputs.seed }}
           BENCH_EXIT: ${{ steps.run.outputs.exit }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BUILD_COMPILED: ${{ steps.build.outputs.compiled }}
           RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
           SMOKE: ${{ inputs.n != '' || inputs.secs != '' }}
         run: |
           mkdir -p trusted
+          # The build step also ends what the build left running, as root;
+          # only a failure before it had a worker is the submission's.
+          did_not_compile=false
+          if [ "$BUILD_OUTCOME" = failure ] && [ "$BUILD_COMPILED" != true ]; then did_not_compile=true; fi
+          infrastructure_failure=false
+          if [ -z "$STARTED" ] && [ "$did_not_compile" = false ]; then infrastructure_failure=true; fi
           jq -n \
             --arg commit "$COMMIT" \
             --argjson pr "$PR_INPUT" \
@@ -295,18 +357,26 @@ jobs:
             --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)" \
             --argjson vcpus "$(nproc)" \
             --argjson bench_exit "${BENCH_EXIT:-null}" \
+            --argjson infrastructure_failure "$infrastructure_failure" \
             --arg run_id "$GITHUB_RUN_ID" \
             --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson smoke "$SMOKE" \
             '{commit: $commit, pr: $pr, started: $started, finished: $finished, budget_secs: $budget_secs,
               drand: {round: $drand_round, randomness: $drand_randomness}, seed: $seed,
               runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
-              bench_exit: $bench_exit, run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
+              bench_exit: $bench_exit, infrastructure_failure: $infrastructure_failure,
+              run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
             > trusted/meta.json
           # From the object store, never the working tree, and bounded.
           toml=HEAD:submission/SUBMISSION.toml
           if git cat-file -e "$toml" 2>/dev/null && [ "$(git cat-file -s "$toml")" -le 65536 ]; then
             git cat-file blob "$toml" > trusted/SUBMISSION.toml
+          fi
+          # The pull request title as intake wrote it when the label went on:
+          # the commit's subject, `PR #<n>: <title>`. Also from the object
+          # store and bounded.
+          if size=$(git cat-file -s HEAD 2>/dev/null) && [ "$size" -le 65536 ]; then
+            git log -1 --format=%s HEAD > trusted/subject.txt
           fi
           if [ -s trusted/score.json ]; then
             {
@@ -374,7 +444,8 @@ jobs:
         id: fold
         run: |
           pr=$(jq -r .pr artifact/meta.json)
-          gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author,title > pr.json
+          # The author only: the title is the one in the submission commit.
+          gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author > pr.json
           python3 .github/scripts/publish.py fold artifact records pr.json "${{ vars.PROMOTION_MARGIN_BITS || '10000' }}" > decision.json
           jq . decision.json
           {

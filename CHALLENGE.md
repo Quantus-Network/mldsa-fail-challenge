@@ -126,8 +126,10 @@ sandbox is killed.
    committed to `main` and your name goes on the board at
    [mldsa.fail](https://mldsa.fail).
    The pull request is then closed. A smoke test leaves it open, and so does
-   a publication that did not finish. Merging the pull request is not how a
-   record lands on `main`.
+   a publication that did not finish. If the benchmark job stops before your
+   code runs, for any reason but your crate failing to compile, nothing is
+   recorded: the pull request stays open and a maintainer applies the `run`
+   label again. Merging the pull request is not how a record lands on `main`.
 
 ## Dependencies and sandbox
 
@@ -139,7 +141,14 @@ open a separate pull request that adds it to `submission/Cargo.toml` and
 A submission must also leave `submission/Cargo.toml` identical to the copy
 on `main` (merge `main` if yours is behind). That copy sets `build = false`:
 build scripts are not allowed.
-Your crate is built and run as an unprivileged user with no network access.
+Your crate is built and run as an unprivileged user with no network access,
+inside a cgroup that allows at most 4,096 processes and threads together
+and the machine's total memory less 2 GiB, with no swap. A process that goes
+over the memory limit is killed, which ends the run as a panic in your
+reducer would: on the last basis the harness counted, which is then scored
+as usual. The build is killed, and the run fails, if it takes
+longer than 15 minutes. Only the first 16 MiB written to standard error
+is kept in the run's log; the rest is discarded.
 
 ## What is not allowed
 

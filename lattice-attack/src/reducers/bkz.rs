@@ -552,7 +552,7 @@ mod tests {
 		// only the certified net gain over the run is asserted. The `f64`
 		// trace is not: the harness drops the trace of any step its observer
 		// thread falls behind on, so its length depends on scheduling.
-		let score = report.result.as_ref().expect("verified");
+		let score = report.result.as_ref().expect("verified").as_ref().unwrap();
 		assert!(score.score_bits > 0.0, "{score:?}");
 	}
 
@@ -585,7 +585,7 @@ mod tests {
 			"{:?}",
 			report.termination
 		);
-		assert!(report.result.is_ok(), "{:?}", report.result);
+		assert!(matches!(report.result, Some(Ok(_))), "{:?}", report.result);
 		assert!(report.elapsed_secs < 2.0);
 	}
 
@@ -602,7 +602,7 @@ mod tests {
 		budget.max_steps = Some(4);
 		let report = run(&inst, bkz, &budget, &mut NullObserver);
 		assert_ne!(report.termination, Termination::ReducerPanicked);
-		assert!(report.result.is_ok(), "{:?}", report.result);
+		assert!(matches!(report.result, Some(Ok(_))), "{:?}", report.result);
 	}
 
 	#[test]

@@ -9,3 +9,6 @@ description = "Runs the submission's worker under the timed harness and streams 
 [dependencies]
 qp-rusty-crystals-lattice-attack = { path = "../lattice-attack" }
 runner = { path = "../runner" }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }

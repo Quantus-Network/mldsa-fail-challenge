@@ -66,6 +66,13 @@ env:
   # Every sandboxed process lives in this cgroup (root-owned, not delegated,
   # so the contestant can neither leave it nor touch its control files).
   CGROUP: /sys/fs/cgroup/contestant
+  # Same sandbox limits as the key-recovery track. Processes and threads
+  # together; memory is the machine's total less this reserve, with no swap;
+  # the host's stderr beyond the first bytes is counted, not kept.
+  SANDBOX_PIDS_MAX: 4096
+  SANDBOX_MEM_RESERVE_MIB: 2048
+  SANDBOX_LOG_MAX_BYTES: 16777216
+  BUILD_TIMEOUT_SECS: 900
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -133,7 +140,10 @@ jobs:
           sudo useradd --system --create-home --shell /usr/sbin/nologin contestant
           sudo iptables -I OUTPUT -m owner --uid-owner contestant -j REJECT
           sudo ip6tables -I OUTPUT -m owner --uid-owner contestant -j REJECT
-          chmod o+x "$HOME" && chmod -R a+rX "$HOME/.rustup"
+          # The toolchain is copied out of $HOME, which the sandbox cannot enter.
+          sudo cp -r --preserve=mode "$(rustc --print sysroot)" /opt/rust
+          sudo chmod -R a+rX,go-w /opt/rust
+          if sudo -u contestant test -x "$HOME"; then echo "the sandbox user can enter $HOME"; exit 1; fi
           sudo mkdir -p "$WORK/src" "$WORK/.cargo"
           sudo rsync -a --exclude target --exclude .git ./ "$WORK/src/"
           sudo cp -r "$HOME/.cargo/registry" "$WORK/.cargo/registry"
@@ -141,13 +151,33 @@ jobs:
           # sandbox: the build writes only to target/ and its CARGO_HOME.
           sudo mkdir "$WORK/src/target"
           sudo chown -R contestant:contestant "$WORK/.cargo" "$WORK/src/target"
-          sudo mkdir "$CGROUP"
+          mem_total_mib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 ))
+          mem_max=$(( (mem_total_mib - SANDBOX_MEM_RESERVE_MIB) * 1024 * 1024 ))
+          test "$mem_max" -gt 0
+          # Creates the cgroup with its limits, or fails: run here and again
+          # after the build, so the run starts with fresh accounting.
+          sudo tee /usr/local/bin/sandbox-cgroup >/dev/null <<EOF
+          #!/bin/sh
+          set -eu
+          mkdir "$CGROUP"
+          for c in pids memory; do
+            grep -qw "\$c" "$CGROUP/cgroup.controllers" || { echo "cgroup controller \$c is not available" >&2; exit 1; }
+          done
+          echo $SANDBOX_PIDS_MAX > "$CGROUP/pids.max"
+          echo $mem_max > "$CGROUP/memory.max"
+          echo 0 > "$CGROUP/memory.swap.max"
+          test "\$(cat "$CGROUP/pids.max")" = $SANDBOX_PIDS_MAX
+          test "\$(cat "$CGROUP/memory.max")" = $mem_max
+          test "\$(cat "$CGROUP/memory.swap.max")" = 0
+          echo "sandbox cgroup: pids.max $SANDBOX_PIDS_MAX, memory.max $mem_max bytes, memory.swap.max 0"
+          EOF
+          sudo chmod 755 /usr/local/bin/sandbox-cgroup
+          sudo /usr/local/bin/sandbox-cgroup
           test -f "$CGROUP/cgroup.kill"
-          toolchain_bin=$(dirname "$(rustup which cargo)")
           sudo tee /usr/local/bin/sandboxed >/dev/null <<EOF
           #!/bin/sh
           echo \$\$ > "$CGROUP/cgroup.procs"
-          exec sudo -u contestant env HOME=/home/contestant PATH="$toolchain_bin:/usr/bin:/bin" RUSTUP_HOME="$HOME/.rustup" CARGO_HOME="$WORK/.cargo" "\$@"
+          exec sudo -u contestant env HOME=/home/contestant PATH="/opt/rust/bin:/usr/bin:/bin" CARGO_HOME="$WORK/.cargo" "\$@"
           EOF
           sudo chmod 755 /usr/local/bin/sandboxed
           echo "SANDBOX=sudo /usr/local/bin/sandboxed" >> "$GITHUB_ENV"
@@ -162,18 +192,30 @@ jobs:
           sudo /usr/local/bin/sandboxed sh -c 'test "$(cat /proc/self/cgroup)" = "0::/contestant" && ! echo 0 > '"$CGROUP"'/cgroup.freeze 2>/dev/null && echo "cgroup confined"'
 
       # Contestant output reaches the job log only between stop-commands
-      # markers, so it cannot issue workflow commands.
+      # markers, so it cannot issue workflow commands, and only as a
+      # byte-bounded excerpt: one endless line could wedge the runner.
       - name: Build the submission (sandboxed)
+        id: build
         run: |
           cd "$WORK/src"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          $SANDBOX cargo build --release --locked --offline -p forge-worker --features submission 2>&1 | tail -n 40
+          $SANDBOX timeout -s KILL "$BUILD_TIMEOUT_SECS" cargo build --release --locked --offline -p forge-worker --features submission 2>&1 | tail -c 16384
           echo "::$guard::"
           test -x "$WORK/src/target/release/forge-worker"
+          # The submission compiled: a failure from here on is not its own.
+          echo "compiled=true" >> "$GITHUB_OUTPUT"
           # Nothing a build script started survives into the run.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           test -z "$(cat "$CGROUP/cgroup.procs")"
+
+      - name: Reset the sandbox cgroup
+        run: |
+          # Created again, so that the peak memory printed after the run is
+          # the run's own. A failure here is not the submission's.
+          echo "build peak memory: $(cat "$CGROUP/memory.peak") bytes"
+          sudo rmdir "$CGROUP"
+          sudo /usr/local/bin/sandbox-cgroup
 
       - name: Run the submission (sandboxed)
         id: run
@@ -193,12 +235,17 @@ jobs:
           # the worker with pipes of its own, so no sandboxed process holds the
           # stream or a path to the scored file. The sink's clock starts when
           # the stream's header arrives, and it writes trusted/z.bin at its
-          # deadline whatever the sandbox does next.
-          mkfifo -m 600 trusted/candidates
+          # deadline whatever the sandbox does next. Both FIFOs live outside
+          # trusted/, which is uploaded whole.
+          mkfifo -m 600 "$RUNNER_TEMP/candidates" "$RUNNER_TEMP/stderr"
           target/release/runner forge-sink --secs "$SECS" \
             --z trusted/z.bin --meta trusted/sink.json \
-            < trusted/candidates > trusted/sink.log 2>&1 &
+            < "$RUNNER_TEMP/candidates" > trusted/sink.log 2>&1 &
           sink_pid=$!
+          # forge's stderr, through a second FIFO: the first bytes are kept,
+          # the rest is read and counted.
+          { head -c "$SANDBOX_LOG_MAX_BYTES" > trusted/forge.log; wc -c > "$RUNNER_TEMP/stderr-dropped"; } < "$RUNNER_TEMP/stderr" &
+          log_pid=$!
           timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
             target/release/forge --secs "$SECS" \
             --z - --worker /usr/local/bin/sandboxed-worker \
@@ -206,21 +253,23 @@ jobs:
             --submission "$submission" \
             --randomness trusted/key-randomness \
             --report trusted/report.json \
-            > trusted/candidates 2> trusted/forge.log &
+            > "$RUNNER_TEMP/candidates" 2> "$RUNNER_TEMP/stderr" &
           forge_pid=$!
 
           wait $forge_pid && status=0 || status=$?
           echo "forge exit $status"
           echo "exit=$status" >> "$GITHUB_OUTPUT"
           echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
-          rm -f trusted/candidates
           # Ends whatever is left in the sandbox: the host cannot signal a
           # worker started through sudo.
           echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
           wait $sink_pid && sink_status=0 || sink_status=$?
+          wait $log_pid
+          echo "forge stderr: $(stat -c %s trusted/forge.log) bytes kept in forge.log, $(cat "$RUNNER_TEMP/stderr-dropped") dropped"
+          echo "sandbox peak memory: $(cat "$CGROUP/memory.peak") bytes; $(grep '^oom_kill ' "$CGROUP/memory.events"); process limit hit $(awk '$1 == "max" {print $2}' "$CGROUP/pids.events") times"
           guard=$(openssl rand -hex 16)
           echo "::stop-commands::$guard"
-          tail -n 5 trusted/forge.log || true
+          tail -c 4096 trusted/forge.log || true
           echo "::$guard::"
           cat trusted/sink.log
           test "$sink_status" -eq 0
