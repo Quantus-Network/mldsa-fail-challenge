@@ -16,8 +16,9 @@
 //! all-zero candidate; the sink on the other end decides which one arrived in
 //! time. With a path, the file always holds a complete candidate: the newest
 //! counted one, replaced atomically. The clock starts when the process does,
-//! before the worker is started. Exits non-zero if the forger's process failed
-//! or wedged past the deadline.
+//! before the worker is started, and bounds the worker's introduction as well
+//! as every step. Exits non-zero if the forger's process failed or wedged past
+//! the deadline, during its construction included.
 
 use std::{
 	fs::{self, File},
@@ -82,8 +83,8 @@ fn forge(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
 		.map_err(|e| format!("{}: {e}", worker.display()))?;
 	let (requests, responses) = (spawned.stdin.take().unwrap(), spawned.stdout.take().unwrap());
 	let mut child = Some(spawned);
-	let connected =
-		RemoteForger::connect(requests, responses, Z_LEN).map_err(|e| format!("worker: {e}"));
+	let connected = RemoteForger::connect(requests, responses, Z_LEN, started + budget.wall)
+		.map_err(|e| format!("worker: {e}"));
 
 	let outcome = connected.map(|forger| {
 		let (final_candidate, termination) =

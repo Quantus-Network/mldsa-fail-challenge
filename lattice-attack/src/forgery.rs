@@ -526,8 +526,10 @@ type Counted = Arc<Mutex<Option<(u64, Arc<Candidate>)>>>;
 /// The forger runs on its own thread, as in the key-recovery harness: the
 /// driver waits at most `deadline + grace` for each step, and a step that
 /// ignores cancellation is abandoned at the watchdog rather than hanging the
-/// run. The clock here is a local backstop; the trusted sink with its own clock
-/// decides what counts.
+/// run. Every step's context carries `budget.cancel`, so an operator's
+/// cancellation reaches a cooperative step in flight at once, and the step it
+/// ends still counts if it returns in time. The clock here is a local backstop;
+/// the trusted sink with its own clock decides what counts.
 pub fn drive_forger<F: Forger + 'static>(
 	forger: F,
 	budget: &Budget,
@@ -553,11 +555,9 @@ pub fn drive_forger<F: Forger + 'static>(
 			let mut candidate = Candidate::zeros();
 			let mut step = 0u64;
 			loop {
-				let ctx = StepContext::new(started, deadline, soft_margin, step, stop.clone());
-				if cancel.load(Ordering::Relaxed) ||
-					ctx.should_stop() ||
-					max_steps.is_some_and(|m| step >= m)
-				{
+				let ctx = StepContext::new(started, deadline, soft_margin, step, stop.clone())
+					.with_cancel(cancel.clone());
+				if ctx.should_stop() || max_steps.is_some_and(|m| step >= m) {
 					let _ = tx.send(Msg::Idle);
 					return;
 				}
@@ -857,6 +857,41 @@ mod tests {
 			handed_back.coeffs.iter().all(|&c| c == 0),
 			"the out-of-budget mutation must not be scored"
 		);
+	}
+
+	/// Fills the candidate, then waits to be cancelled.
+	struct FillThenWait;
+
+	impl Forger for FillThenWait {
+		fn name(&self) -> String {
+			"fill-then-wait".into()
+		}
+
+		fn step(&mut self, candidate: &mut Candidate, ctx: &StepContext) -> Step {
+			candidate.coeffs.iter_mut().for_each(|c| *c = 5);
+			while !ctx.cancelled() {
+				thread::sleep(std::time::Duration::from_millis(1));
+			}
+			Step::Continue
+		}
+	}
+
+	#[test]
+	fn an_operator_cancel_ends_a_cooperative_step_at_once() {
+		use std::time::Duration;
+		let budget = budget(Duration::from_secs(10), Duration::from_secs(5));
+		thread::spawn({
+			let cancel = budget.cancel.clone();
+			move || {
+				thread::sleep(Duration::from_millis(50));
+				cancel.store(true, Ordering::Relaxed);
+			}
+		});
+		let t = Instant::now();
+		let (candidate, termination) = drive_forger(FillThenWait, &budget, |_, _| {});
+		assert_eq!(termination, Termination::Cancelled);
+		assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+		assert!(candidate.coeffs.iter().all(|&c| c == 5), "the step the cancel ended still counts");
 	}
 
 	/// A step that ignores cancellation and blocks forever.

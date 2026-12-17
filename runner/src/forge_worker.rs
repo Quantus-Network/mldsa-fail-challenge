@@ -109,25 +109,35 @@ pub struct RemoteForger {
 }
 
 impl RemoteForger {
-	/// Tells the worker the candidate length and waits for its name.
+	/// Tells the worker the candidate length and waits for its name, until
+	/// `deadline` at the latest. The worker builds the contestant's forger and
+	/// asks its name before it answers, so a submission that wedges while
+	/// constructing itself is caught here, under the run's deadline rather
+	/// than hanging the host; one that has not introduced itself by then has
+	/// no step to count anyway. The read waits on a thread of its own, which
+	/// ends when the worker's pipe does.
 	pub fn connect(
 		requests: impl Write + Send + 'static,
 		responses: impl Read + Send + 'static,
 		len: usize,
+		deadline: Instant,
 	) -> io::Result<Self> {
 		let mut requests: Box<dyn Write + Send> = Box::new(requests);
 		requests.write_all(&(len as u32).to_le_bytes())?;
 		requests.flush()?;
-		let mut responses = BufReader::new(Box::new(responses) as Box<dyn Read + Send>);
-		let name_len = read_u32(&mut responses)? as usize;
-		if name_len > MAX_NAME_LEN {
-			return Err(invalid(format!(
-				"a {name_len} byte name exceeds the {MAX_NAME_LEN} byte bound"
-			)));
-		}
-		let mut name = vec![0u8; name_len];
-		responses.read_exact(&mut name)?;
-		let name = String::from_utf8(name).map_err(|_| invalid("the name is not UTF-8"))?;
+		let (introduced, introduction) = mpsc::channel();
+		thread::spawn(move || {
+			let mut responses = BufReader::new(Box::new(responses) as Box<dyn Read + Send>);
+			let _ = introduced.send(read_name(&mut responses).map(|name| (name, responses)));
+		});
+		let (name, responses) = introduction
+			.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+			.map_err(|_| {
+				io::Error::new(
+					io::ErrorKind::TimedOut,
+					"the worker did not introduce itself by the deadline",
+				)
+			})??;
 		Ok(RemoteForger { requests: Mutex::new(Some(requests)), responses, len, name })
 	}
 
@@ -234,6 +244,18 @@ fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
 		remaining: Duration::from_nanos(next()),
 		soft_margin: Duration::from_nanos(next()),
 	}))
+}
+
+fn read_name(r: &mut impl Read) -> io::Result<String> {
+	let name_len = read_u32(r)? as usize;
+	if name_len > MAX_NAME_LEN {
+		return Err(invalid(format!(
+			"a {name_len} byte name exceeds the {MAX_NAME_LEN} byte bound"
+		)));
+	}
+	let mut name = vec![0u8; name_len];
+	r.read_exact(&mut name)?;
+	String::from_utf8(name).map_err(|_| invalid("the name is not UTF-8"))
 }
 
 fn read_u32(r: &mut impl Read) -> io::Result<u32> {

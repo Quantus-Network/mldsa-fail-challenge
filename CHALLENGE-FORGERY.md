@@ -92,7 +92,8 @@ same dedicated-vCPU runner as the benchmark (`BENCH_RUNNER`). Time is enforced
 exactly as in the key-recovery track: your forger runs in a worker process of
 its own, `forge-worker`, driven over a pipe by the host, `forge`, which owns the
 clock. The clock starts when `forge` is launched, before your `forger()` is
-constructed. After every step the worker sends the whole candidate back; a step
+constructed; a forger that has not been built and named by the deadline fails
+the run. After every step the worker sends the whole candidate back; a step
 counts only if its candidate arrived before the deadline, and the host streams
 every counted candidate to a trusted sink with its own clock. The sink keeps the
 newest candidate that fully arrived by the deadline, and that copy is the only

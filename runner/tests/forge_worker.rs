@@ -3,8 +3,11 @@
 //! the same process.
 
 use std::{
-	io::{self},
-	sync::{atomic::AtomicBool, mpsc, Arc},
+	io::{self, Read},
+	sync::{
+		atomic::{AtomicBool, Ordering},
+		mpsc, Arc,
+	},
 	thread::{self, JoinHandle},
 	time::{Duration, Instant},
 };
@@ -28,8 +31,22 @@ fn connected(forger: impl Forger + 'static) -> (RemoteForger, JoinHandle<io::Res
 	let (host_reads, worker_writes) = io::pipe().unwrap();
 	let (worker_reads, host_writes) = io::pipe().unwrap();
 	let served = thread::spawn(move || serve_forger(forger, worker_reads, worker_writes));
-	let remote = RemoteForger::connect(host_writes, host_reads, Z_LEN).unwrap();
+	let deadline = Instant::now() + Duration::from_secs(5);
+	let remote = RemoteForger::connect(host_writes, host_reads, Z_LEN, deadline).unwrap();
 	(remote, served)
+}
+
+/// Whether `served` returns within `within`, by polling; a join could wait
+/// forever.
+fn finishes_within(served: &JoinHandle<io::Result<()>>, within: Duration) -> bool {
+	let t = Instant::now();
+	while !served.is_finished() {
+		if t.elapsed() > within {
+			return false;
+		}
+		thread::sleep(Duration::from_millis(5));
+	}
+	true
 }
 
 /// Sets every coefficient to `self.0`, then stops.
@@ -96,4 +113,77 @@ fn the_worker_sees_the_clock_the_host_describes() {
 	assert!(remaining > Duration::from_millis(1_500) && remaining <= Duration::from_secs(2));
 	assert_eq!(soft_margin, Duration::from_millis(50));
 	served.join().unwrap().unwrap();
+}
+
+/// Fills the candidate with `self.0`, then waits to be cancelled.
+struct FillThenWait(i64);
+
+impl Forger for FillThenWait {
+	fn name(&self) -> String {
+		"fill-then-wait".into()
+	}
+	fn step(&mut self, candidate: &mut Candidate, ctx: &StepContext) -> Step {
+		candidate.coeffs.iter_mut().for_each(|c| *c = self.0);
+		while !ctx.cancelled() {
+			thread::sleep(Duration::from_millis(1));
+		}
+		Step::Continue
+	}
+}
+
+/// The operator's flag reaches a step in progress at the worker, and the
+/// step it ends still counts.
+#[test]
+fn the_cancel_flag_reaches_a_step_in_progress_at_the_worker() {
+	let (remote, served) = connected(FillThenWait(5));
+	let b = budget(5_000);
+	thread::spawn({
+		let cancel = b.cancel.clone();
+		move || {
+			thread::sleep(Duration::from_millis(100));
+			cancel.store(true, Ordering::Relaxed);
+		}
+	});
+	let t = Instant::now();
+	let (candidate, termination) = drive_forger(remote, &b, |_, _| {});
+	assert_eq!(termination, Termination::Cancelled);
+	assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+	assert_eq!(candidate.coeffs, vec![5; Z_LEN]);
+	served.join().unwrap().unwrap();
+}
+
+/// The watchdog ends the run while the worker's step is still running; the
+/// worker's step learns of it and the worker ends on its own, without anyone
+/// killing its process.
+#[test]
+fn the_watchdog_cancels_a_step_in_progress_at_the_worker() {
+	let (remote, served) = connected(FillThenWait(5));
+	let mut b = budget(50);
+	b.grace = Duration::from_millis(50);
+	let (candidate, termination) = drive_forger(remote, &b, |_, _| {});
+	assert_eq!(termination, Termination::Watchdog);
+	assert_eq!(candidate, Candidate::zeros(), "a step ended past the deadline does not count");
+	assert!(finishes_within(&served, Duration::from_secs(5)), "the worker never saw the end");
+	served.join().unwrap().unwrap();
+}
+
+/// A worker that never finishes building its forger: the host gives it up at
+/// the deadline instead of waiting on its introduction forever.
+#[test]
+fn a_worker_that_never_introduces_itself_is_given_up_at_the_deadline() {
+	let (host_reads, worker_writes) = io::pipe().unwrap();
+	let (mut worker_reads, host_writes) = io::pipe().unwrap();
+	let stalled = thread::spawn(move || {
+		let mut bytes = [0u8; 4];
+		worker_reads.read_exact(&mut bytes).unwrap();
+		// Holds its pipes without answering, until the host goes away.
+		let _ = worker_reads.read_exact(&mut bytes);
+		drop(worker_writes);
+	});
+	let t = Instant::now();
+	let deadline = Instant::now() + Duration::from_millis(100);
+	let err = RemoteForger::connect(host_writes, host_reads, Z_LEN, deadline).err().unwrap();
+	assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+	assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+	stalled.join().unwrap();
 }
