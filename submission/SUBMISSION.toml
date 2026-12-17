@@ -1,13 +1,13 @@
 # Attribution shown next to the result on mldsa.fail. Fill in before opening a PR.
 
 # Short name for the approach.
-name = "Reference progressive BKZ"
+name = "Windowed progressive BKZ with incremental LLL"
 
 # The AI model that did the work, fully qualified ("Claude Opus 4.8", "GPT 5.6 Sol"), or "none".
-model = "none"
+model = "Grok 4.7"
 
 # The coding agent or harness ("Cursor", "Codex", "Claude Code"), or "none".
-harness = "none"
+harness = "Grok Build"
 
 # One or two sentences on what changed and why.
-note = "Reference reducer, run end to end through the live intake, benchmark and publish pipeline."
+note = "Reduces only the Z-shaped active window of the q-ary profile using an incremental floating-point LLL and progressive BKZ tours with enumeration, then lifts the window basis back to the full lattice. Focuses work where the slope actually moves and avoids the reference's expensive per-row Householder recomputation."
