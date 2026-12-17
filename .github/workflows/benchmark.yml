@@ -256,10 +256,13 @@ jobs:
           # closed pipe and a flood never reaches the disk.
           { head -c "$SANDBOX_LOG_MAX_BYTES" > trusted/bench.log; wc -c > "$RUNNER_TEMP/stderr-dropped"; } < "$RUNNER_TEMP/stderr" &
           log_pid=$!
+          # The host does not verify its final basis: the trusted verifier
+          # does, and at full size the host's own check ran close to the
+          # backstop, which would cost an honest run its exit code.
           # shellcheck disable=SC2086
           timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
             target/release/bench --seed "$SEED" --secs "$SECS" $instance_flags \
-            --basis - --worker /usr/local/bin/sandboxed-worker \
+            --basis - --worker /usr/local/bin/sandboxed-worker --skip-final-verify \
             --report trusted/report.json --events trusted/events.jsonl \
             > "$RUNNER_TEMP/snapshots" 2> "$RUNNER_TEMP/stderr" &
           bench_pid=$!
