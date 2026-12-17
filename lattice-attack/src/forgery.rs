@@ -37,20 +37,26 @@ use core::fmt;
 
 use qp_rusty_crystals_dilithium::{
 	fips202::{shake256, shake256_absorb, shake256_finalize, shake256_squeeze, Shake256State},
-	ml_dsa_44::Keypair,
 	packing,
 	params::{self, ml_dsa_44 as p44},
 	poly::{self, Poly},
 	polyvec::{self, Polyvec},
-	SensitiveBytes32,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	harness::{Budget, Step, StepContext, Termination, MAX_WALL},
+	harness::{Budget, Step, StepContext, Termination, MAX_WALL, STEP_BACKLOG},
 	instance::Q,
 };
-use std::{panic::AssertUnwindSafe, time::Instant};
+use std::{
+	sync::{
+		atomic::{AtomicBool, Ordering},
+		mpsc::{self, RecvTimeoutError},
+		Arc, Mutex,
+	},
+	thread,
+	time::Instant,
+};
 
 const K: usize = p44::K;
 const L: usize = p44::L;
@@ -76,9 +82,12 @@ pub const BETA: i64 = p44::BETA as i64;
 /// condition than a valid signature.
 pub const B: i64 = GAMMA1 - BETA;
 
-/// The fixed seed the ML-DSA-44 instance key is generated from. Published in
-/// the docs; only the public key it derives is used by the track.
-pub const FORGERY_SEED: [u8; 32] = *b"mldsa.fail/forgery-track/seed/v1";
+/// The fixed ML-DSA-44 public key `(A, t1)` the track forges against, packed as
+/// FIPS 204 `pkEncode`. Generated once by honest key generation; the secret key
+/// and the entropy that produced it were discarded, so no one can sign — the
+/// track is to forge, not to recover the key. This public data *is* the
+/// instance: there is no seed to publish.
+pub static FORGERY_PUBLIC_KEY: &[u8; PK] = include_bytes!("forgery_public_key.bin");
 
 /// The fixed message every contestant forges a signature for. Published in the
 /// docs.
@@ -220,19 +229,16 @@ pub struct ForgeryInstance {
 }
 
 impl ForgeryInstance {
-	/// The canonical instance: the key derived from [`FORGERY_SEED`] and the
-	/// message [`FORGERY_MESSAGE`], with target commitment `w1 = 0`.
+	/// The canonical instance: the published public key [`FORGERY_PUBLIC_KEY`]
+	/// and the message [`FORGERY_MESSAGE`], with target commitment `w1 = 0`.
 	pub fn fixed() -> Self {
-		Self::from_seed(FORGERY_SEED, FORGERY_MESSAGE.to_vec())
+		Self::from_public_key(*FORGERY_PUBLIC_KEY, FORGERY_MESSAGE.to_vec())
 	}
 
-	/// An instance whose key is `Keypair::generate(seed)` and whose target
-	/// commitment is `w1 = 0` (challenge `c̃ = H(μ ‖ w1Encode(0))`, empty
-	/// hint). Only the public key is used; the secret key is dropped.
-	pub fn from_seed(seed: [u8; 32], message: Vec<u8>) -> Self {
-		let mut entropy = seed;
-		let keypair = Keypair::generate(&mut SensitiveBytes32::new(&mut entropy));
-		let pk = keypair.public().to_bytes();
+	/// An instance for the given packed public key and message, with target
+	/// commitment `w1 = 0` (challenge `c̃ = H(μ ‖ w1Encode(0))`, empty hint).
+	/// Nothing here needs or exposes a secret.
+	pub fn from_public_key(pk: [u8; PK], message: Vec<u8>) -> Self {
 		let mu = message_representative(&pk, &message);
 		let challenge_seed = commitment_challenge(&mu, &Polyvec::<K>::default());
 		ForgeryInstance { pk, message, challenge_seed, hint: Polyvec::<K>::default() }
@@ -489,65 +495,144 @@ fn solve_mod_q(mut rows: Vec<Vec<i64>>, mut rhs: Vec<i64>) -> Option<Vec<i64>> {
 /// `step` mutates `candidate` in place and returns whether more work is
 /// possible. Steps should be sized so that returning shortly after
 /// `ctx.deadline` is possible; a step that returns after the deadline is
-/// discarded, as in the key-recovery harness.
+/// discarded, as in the key-recovery harness. Poll [`StepContext::should_stop`]
+/// in long inner loops and return promptly: a step that ignores it is bounded
+/// only by the watchdog, which abandons it and reports [`Termination::Watchdog`].
 pub trait Forger: Send {
 	fn name(&self) -> String;
 	fn step(&mut self, candidate: &mut Candidate, ctx: &StepContext) -> Step;
 }
 
+enum Msg {
+	Step {
+		step: u64,
+		finished_at: Instant,
+		outcome: Step,
+	},
+	/// The forger stopped itself (deadline, cancel or `max_steps`).
+	Idle,
+}
+
+/// The newest candidate a step left inside the budget, with the step that left
+/// it, shared between the forger's thread and the driver.
+type Counted = Arc<Mutex<Option<(u64, Arc<Candidate>)>>>;
+
 /// Run `forger` under `budget`, starting from the all-zero candidate and
-/// delivering every candidate a step leaves in time to `on_snapshot` (the
-/// starting candidate first, so the stream always carries something even for a
-/// forger that produces nothing). The clock is enforced here only as a local
-/// backstop; the trusted sink with its own clock decides what counts.
-pub fn drive_forger<F: Forger>(
-	mut forger: F,
+/// delivering to `on_snapshot` every candidate a step left *inside the budget*
+/// (the starting candidate first, so the stream always carries something).
+/// Returns the last such candidate — never one from an overrun or panicking
+/// step — so a local `--z` file holds exactly what the trusted sink would keep.
+///
+/// The forger runs on its own thread, as in the key-recovery harness: the
+/// driver waits at most `deadline + grace` for each step, and a step that
+/// ignores cancellation is abandoned at the watchdog rather than hanging the
+/// run. The clock here is a local backstop; the trusted sink with its own clock
+/// decides what counts.
+pub fn drive_forger<F: Forger + 'static>(
+	forger: F,
 	budget: &Budget,
 	mut on_snapshot: impl FnMut(u64, &Candidate),
 ) -> (Candidate, Termination) {
+	let cancel = budget.cancel.clone();
+	let stop = Arc::new(AtomicBool::new(false));
 	let wall = budget.wall.min(MAX_WALL);
+	let grace = budget.grace.min(MAX_WALL);
 	let soft_margin = budget.soft_margin.min(wall / 2);
+	let max_steps = budget.max_steps;
 	let started = budget.start.unwrap_or_else(Instant::now);
 	let deadline = started + wall;
-	let stop = budget.cancel.clone();
 
-	let mut candidate = Candidate::zeros();
-	on_snapshot(0, &candidate);
+	on_snapshot(0, &Candidate::zeros());
 
-	let mut step = 0u64;
-	loop {
-		let ctx = StepContext::new(started, deadline, soft_margin, step, stop.clone());
-		if ctx.cancelled() {
-			return (candidate, Termination::Cancelled);
+	let counted: Counted = Arc::new(Mutex::new(None));
+	let (tx, rx) = mpsc::sync_channel::<Msg>(STEP_BACKLOG);
+	thread::spawn({
+		let (cancel, stop, counted) = (cancel.clone(), stop.clone(), counted.clone());
+		let mut forger = forger;
+		move || {
+			let mut candidate = Candidate::zeros();
+			let mut step = 0u64;
+			loop {
+				let ctx = StepContext::new(started, deadline, soft_margin, step, stop.clone());
+				if cancel.load(Ordering::Relaxed) ||
+					ctx.should_stop() ||
+					max_steps.is_some_and(|m| step >= m)
+				{
+					let _ = tx.send(Msg::Idle);
+					return;
+				}
+				let outcome = forger.step(&mut candidate, &ctx);
+				let finished_at = Instant::now();
+				if finished_at <= deadline {
+					*counted.lock().unwrap_or_else(|e| e.into_inner()) =
+						Some((step, Arc::new(candidate.clone())));
+				}
+				if tx.send(Msg::Step { step, finished_at, outcome }).is_err() ||
+					outcome == Step::Done
+				{
+					return;
+				}
+				step += 1;
+			}
 		}
-		if ctx.should_stop() {
-			return (candidate, Termination::Deadline);
+	});
+
+	let mut counted_steps = 0u64;
+	let termination = loop {
+		let wait = (deadline + grace).saturating_duration_since(Instant::now());
+		match rx.recv_timeout(wait) {
+			Ok(Msg::Step { step, finished_at, outcome }) => {
+				if finished_at > deadline {
+					break Termination::Overrun;
+				}
+				counted_steps += 1;
+				let current = counted
+					.lock()
+					.unwrap_or_else(|e| e.into_inner())
+					.as_ref()
+					.filter(|(s, _)| *s == step)
+					.map(|(_, c)| c.clone());
+				if let Some(candidate) = current {
+					on_snapshot(step + 1, &candidate);
+				}
+				if outcome == Step::Done {
+					break Termination::Done;
+				}
+				if max_steps.is_some_and(|m| step + 1 >= m) {
+					break Termination::MaxSteps;
+				}
+			},
+			Ok(Msg::Idle) =>
+				break if cancel.load(Ordering::Relaxed) {
+					Termination::Cancelled
+				} else if max_steps.is_some_and(|m| counted_steps >= m) {
+					Termination::MaxSteps
+				} else {
+					Termination::Deadline
+				},
+			Err(RecvTimeoutError::Timeout) => break Termination::Watchdog,
+			Err(RecvTimeoutError::Disconnected) => break Termination::ReducerPanicked,
 		}
-		if budget.max_steps.is_some_and(|m| step >= m) {
-			return (candidate, Termination::MaxSteps);
-		}
-		let outcome =
-			std::panic::catch_unwind(AssertUnwindSafe(|| forger.step(&mut candidate, &ctx)));
-		let outcome = match outcome {
-			Ok(outcome) => outcome,
-			Err(_) if ctx.cancelled() => return (candidate, Termination::Cancelled),
-			Err(_) => return (candidate, Termination::ReducerPanicked),
-		};
-		if Instant::now() > deadline {
-			return (candidate, Termination::Overrun);
-		}
-		on_snapshot(step + 1, &candidate);
-		if outcome == Step::Done {
-			return (candidate, Termination::Done);
-		}
-		step += 1;
-	}
+	};
+	// Tells a step still running that the run is over: for a remote forger this
+	// ends its request stream, cancelling the worker.
+	stop.store(true, Ordering::Relaxed);
+
+	let final_candidate = counted
+		.lock()
+		.unwrap_or_else(|e| e.into_inner())
+		.take()
+		.map(|(_, c)| Arc::try_unwrap(c).unwrap_or_else(|c| (*c).clone()))
+		.unwrap_or_else(Candidate::zeros);
+	(final_candidate, termination)
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use qp_rusty_crystals_dilithium::{packing, poly, polyvec};
+	use qp_rusty_crystals_dilithium::{
+		ml_dsa_44::Keypair, packing, poly, polyvec, SensitiveBytes32,
+	};
 
 	/// Unpack a genuine signature into its challenge seed, response `z` and
 	/// hint, as the forgery instance's target.
@@ -720,5 +805,83 @@ mod tests {
 		let decoded = Candidate::read_binary(std::io::Cursor::new(&bytes), Z_LEN).unwrap();
 		assert_eq!(candidate, decoded);
 		assert!(Candidate::read_binary(std::io::Cursor::new(&bytes), Z_LEN - 1).is_err());
+	}
+
+	/// Sets every coefficient to `fill` on the given step, in time or late.
+	struct FillOnStep {
+		at_step: u64,
+		fill: i64,
+		sleep: std::time::Duration,
+	}
+
+	impl Forger for FillOnStep {
+		fn name(&self) -> String {
+			"fill-on-step".into()
+		}
+
+		fn step(&mut self, candidate: &mut Candidate, ctx: &StepContext) -> Step {
+			if ctx.step == self.at_step {
+				std::thread::sleep(self.sleep);
+				candidate.coeffs.iter_mut().for_each(|c| *c = self.fill);
+			}
+			Step::Continue
+		}
+	}
+
+	fn budget(wall: std::time::Duration, grace: std::time::Duration) -> Budget {
+		let mut budget = Budget::new(wall);
+		budget.start = Some(Instant::now());
+		budget.grace = grace;
+		budget
+	}
+
+	#[test]
+	fn an_overrun_step_is_not_handed_back() {
+		use std::time::Duration;
+		let in_time = FillOnStep { at_step: 0, fill: 7, sleep: Duration::ZERO };
+		let (counted, _) = drive_forger(
+			in_time,
+			&budget(Duration::from_millis(80), Duration::from_secs(5)),
+			|_, _| {},
+		);
+		assert!(counted.coeffs.iter().all(|&c| c == 7));
+
+		let overruns = FillOnStep { at_step: 1, fill: 9, sleep: Duration::from_millis(400) };
+		let (handed_back, termination) = drive_forger(
+			overruns,
+			&budget(Duration::from_millis(80), Duration::from_secs(5)),
+			|_, _| {},
+		);
+		assert_eq!(termination, Termination::Overrun);
+		assert!(
+			handed_back.coeffs.iter().all(|&c| c == 0),
+			"the out-of-budget mutation must not be scored"
+		);
+	}
+
+	/// A step that ignores cancellation and blocks forever.
+	struct Blocks;
+
+	impl Forger for Blocks {
+		fn name(&self) -> String {
+			"blocks".into()
+		}
+
+		fn step(&mut self, _: &mut Candidate, _: &StepContext) -> Step {
+			std::thread::sleep(std::time::Duration::from_secs(30));
+			Step::Continue
+		}
+	}
+
+	#[test]
+	fn the_watchdog_ends_a_wedged_step() {
+		use std::time::Duration;
+		let (candidate, termination) = drive_forger(
+			Blocks,
+			&budget(Duration::from_millis(80), Duration::from_millis(120)),
+			|_, _| {},
+		);
+		assert_eq!(termination, Termination::Watchdog);
+		assert!(candidate.coeffs.iter().all(|&c| c == 0));
 	}
 }

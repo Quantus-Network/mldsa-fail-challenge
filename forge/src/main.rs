@@ -16,7 +16,8 @@
 //! all-zero candidate; the sink on the other end decides which one arrived in
 //! time. With a path, the file always holds a complete candidate: the newest
 //! counted one, replaced atomically. The clock starts when the process does,
-//! before the worker is started. Exits non-zero if the forger's process failed.
+//! before the worker is started. Exits non-zero if the forger's process failed
+//! or wedged past the deadline.
 
 use std::{
 	fs::{self, File},
@@ -103,7 +104,7 @@ fn forge(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
 			.map_err(|e| format!("{path}: {e}"))?;
 	}
 	eprintln!("forge: finished ({termination:?})");
-	Ok(if termination == Termination::ReducerPanicked {
+	Ok(if matches!(termination, Termination::ReducerPanicked | Termination::Watchdog) {
 		ExitCode::from(1)
 	} else {
 		ExitCode::SUCCESS

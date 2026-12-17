@@ -13,18 +13,19 @@ the infinity norm.
 ## The instance
 
 One fixed ML-DSA-44 public key `(A, t1)` and one fixed message, the same for
-every contestant and every run — no per-run drand lattice. The key is
-`Keypair::generate` seeded with the 32 published bytes; only its public half is
-used.
+every contestant and every run — no per-run drand lattice. The public key is the
+packed bytes committed at
+[`lattice-attack/src/forgery_public_key.bin`](lattice-attack/src/forgery_public_key.bin).
+Only the public key is published: it was generated from one-shot OS randomness
+and the secret key was discarded, so **no seed recovers the signing key** — a
+genuine signature is exactly the forgery the track asks for.
 
 | | value |
 | --- | --- |
-| Seed (ASCII) | `mldsa.fail/forgery-track/seed/v1` |
-| Seed (hex) | `6d6c6473612e6661696c2f666f72676572792d747261636b2f736565642f7631` |
 | Message (ASCII) | `mldsa.fail/forgery-track/message/v1` |
 | Message (hex) | `6d6c6473612e6661696c2f666f72676572792d747261636b2f6d6573736167652f7631` |
-| Public-key SHAKE256 | `a50bffe5f190578bab170fe1a095f7cc89526b0444a22d94da8ffece8d87e3c8` |
-| Challenge `c̃` (hex) | `c44046e3c92d115cf464842d3e452e9a215b58c2c74b4919a2f2dc7d780cb593` |
+| Public-key SHAKE256 | `ad7eb3c3b3fc05ebeec1d947803ba145b24d9aa1f0082523147227af1a9a009f` |
+| Challenge `c̃` (hex) | `224fb2eedec7499b1f03b6c441e31c1fd1b4f8274043e326c9602d25d0149cda` |
 
 You get the instance in code without recomputing it:
 

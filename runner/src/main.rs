@@ -23,7 +23,7 @@ use std::{
 };
 
 use qp_rusty_crystals_lattice_attack::{
-	forgery::{Candidate, ForgeryInstance, B, FORGERY_MESSAGE, FORGERY_SEED, Z_LEN},
+	forgery::{Candidate, ForgeryInstance, B, FORGERY_MESSAGE, Z_LEN},
 	verify::verify,
 	Basis,
 };
@@ -261,7 +261,7 @@ fn forge_verify(flags: &Flags) -> Result<ExitCode, String> {
 	let outcome = instance.judge(&candidate);
 	let mut score = serde_json::Map::new();
 	score.insert("track".into(), "forgery".into());
-	score.insert("seed".into(), hex::encode(FORGERY_SEED).into());
+	score.insert("public_key_digest".into(), digest(instance.public_key()).into());
 	score.insert("message".into(), hex::encode(FORGERY_MESSAGE).into());
 	score.insert("bound_b".into(), B.into());
 	score.insert("z_bytes".into(), bytes.len().into());

@@ -34,7 +34,7 @@ pub mod verify;
 pub use basis::Basis;
 pub use forgery::{
 	drive_forger, Candidate, Forger, ForgeryInstance, ForgeryRejection, ForgeryScore, B,
-	FORGERY_MESSAGE, FORGERY_SEED, Z_LEN,
+	FORGERY_MESSAGE, FORGERY_PUBLIC_KEY, Z_LEN,
 };
 pub use gso::Profile;
 pub use harness::{run, Budget, Observer, Reducer, Report, Step, StepContext, Termination};
