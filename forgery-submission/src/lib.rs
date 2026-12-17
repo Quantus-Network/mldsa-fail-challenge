@@ -209,10 +209,8 @@ impl Forger for ForgerImpl {
 	}
 
 	fn step(&mut self, candidate: &mut Candidate, ctx: &StepContext) -> Step {
-		let threads = std::thread::available_parallelism()
-			.map(|n| n.get())
-			.unwrap_or(1)
-			.clamp(1, 8);
+		let threads =
+			std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
 		let slice = if ctx.remaining() < SLICE * 2 { ctx.remaining() } else { SLICE };
 		let seeds: Vec<u64> = (0..threads).map(|t| self.seed_next(t as u64)).collect();
 		let pre = &self.pre;
