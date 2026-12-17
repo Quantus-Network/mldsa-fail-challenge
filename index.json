@@ -1,57 +1,116 @@
 {
- "schema": 1,
+ "schema": 3,
  "record": {
-  "id": "45953685362",
-  "commit": "83138963403e49c3874bce479dd168cf9d19e979",
-  "pr": 4,
+  "schema": 3,
+  "id": "50111621701",
+  "commit": "6b194a5c47a24c9ecaa15288a471c6f8f0715e99",
+  "pr": 22,
   "author": "illuzen",
-  "title": "Pipeline test: reference submission",
-  "name": "Reference progressive BKZ",
-  "model": "none",
-  "harness": "none",
-  "note": "Reference reducer, run end to end through the live intake, benchmark and publish pipeline.",
-  "started": "2026-11-27T06:44:49Z",
-  "finished": "2026-11-27T08:52:58Z",
+  "title": "Windowed progressive BKZ with incremental LLL",
+  "name": "Windowed progressive BKZ with incremental LLL",
+  "model": "Grok 4.7",
+  "harness": "Grok Build",
+  "note": "Reduces only the Z-shaped active window of the q-ary profile using an incremental floating-point LLL and progressive BKZ tours with enumeration, then lifts the window basis back to the full lattice. Focuses work where the slope actually moves and avoids the reference's expensive per-row Householder recomputation.",
+  "started": "2026-12-17T17:17:42Z",
+  "finished": "2026-12-17T19:17:47Z",
   "budget_secs": 7200,
   "runner": {
    "label": "ubuntu-latest",
-   "cpu": "Intel(R) Xeon(R) 6975P-C",
+   "cpu": "AMD EPYC 9V45 96-Core Processor",
    "vcpus": 4
   },
   "drand": {
-   "round": 6677695,
-   "randomness": "f8a2b9a61fef5528968de60aa9bb1bc9a267d0dea0182dfa2af8e247370897e3"
+   "round": 6736561,
+   "randomness": "4154812d713e3348e3c017e53d04fdea2f7557088e6a3ebf446a90e5addd3a03"
   },
-  "seed": "e43f60aec2695eed9a41f8b7e682011c90ae93b80d7702d191ee9449f5cdf7d0",
+  "seed": "0706ad71549561b294afca11692a6d30cc5e86bcbdc5788672156858bdec55dd",
   "instance": {
-   "dim": 2049,
-   "id": "1631dd370c216d8937598baac8ab6d6d08f51e9879a89e8e361cac07d35810a7",
+   "dim": 2048,
+   "id": "6f7d993da0d175e8a144983c5dfa3b30e42604dc079d98809a990e306b695f91",
    "m": 1024,
    "n": 1024,
-   "seed": "e43f60aec2695eed9a41f8b7e682011c90ae93b80d7702d191ee9449f5cdf7d0",
+   "seed": "0706ad71549561b294afca11692a6d30cc5e86bcbdc5788672156858bdec55dd",
    "variant": "MlDsa44"
   },
   "status": "accepted",
   "rejection": null,
-  "score_bits": 133677.01202162998,
-  "effective_block_size": 2.301054567084984,
-  "effective_root_hermite": 1.0215703708060486,
+  "score_bits": 129163.33899187001,
+  "effective_block_size": null,
+  "effective_root_hermite": 1.0219479808794785,
   "first_norm": 8380417.0,
-  "first_over_gh": 264.7640502736536,
-  "slope": -0.011540885681413163,
+  "first_over_gh": 263.8002432419899,
+  "slope": -0.01155076800823373,
   "self_reported": {
    "termination": "Watchdog",
-   "counted_steps": 4,
-   "elapsed_secs": 7205.000025144
+   "counted_steps": 5,
+   "elapsed_secs": 7205.000063585
   },
   "bench_exit": 0,
+  "snapshots": 6,
+  "last_snapshot_secs": 198.938618218,
+  "basis_digest": "7e7de24a563e2494fc476901a78910e9f6436ca0e73c3fe762f7d08f787f0b68",
   "smoke": false,
   "promoted": true,
-  "promotion": "done",
-  "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/45953685362"
+  "promotion": "pending",
+  "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50111621701"
  },
  "runs": [
   {
+   "schema": 3,
+   "id": "50111621701",
+   "commit": "6b194a5c47a24c9ecaa15288a471c6f8f0715e99",
+   "pr": 22,
+   "author": "illuzen",
+   "title": "Windowed progressive BKZ with incremental LLL",
+   "name": "Windowed progressive BKZ with incremental LLL",
+   "model": "Grok 4.7",
+   "harness": "Grok Build",
+   "note": "Reduces only the Z-shaped active window of the q-ary profile using an incremental floating-point LLL and progressive BKZ tours with enumeration, then lifts the window basis back to the full lattice. Focuses work where the slope actually moves and avoids the reference's expensive per-row Householder recomputation.",
+   "started": "2026-12-17T17:17:42Z",
+   "finished": "2026-12-17T19:17:47Z",
+   "budget_secs": 7200,
+   "runner": {
+    "label": "ubuntu-latest",
+    "cpu": "AMD EPYC 9V45 96-Core Processor",
+    "vcpus": 4
+   },
+   "drand": {
+    "round": 6736561,
+    "randomness": "4154812d713e3348e3c017e53d04fdea2f7557088e6a3ebf446a90e5addd3a03"
+   },
+   "seed": "0706ad71549561b294afca11692a6d30cc5e86bcbdc5788672156858bdec55dd",
+   "instance": {
+    "dim": 2048,
+    "id": "6f7d993da0d175e8a144983c5dfa3b30e42604dc079d98809a990e306b695f91",
+    "m": 1024,
+    "n": 1024,
+    "seed": "0706ad71549561b294afca11692a6d30cc5e86bcbdc5788672156858bdec55dd",
+    "variant": "MlDsa44"
+   },
+   "status": "accepted",
+   "rejection": null,
+   "score_bits": 129163.33899187001,
+   "effective_block_size": null,
+   "effective_root_hermite": 1.0219479808794785,
+   "first_norm": 8380417.0,
+   "first_over_gh": 263.8002432419899,
+   "slope": -0.01155076800823373,
+   "self_reported": {
+    "termination": "Watchdog",
+    "counted_steps": 5,
+    "elapsed_secs": 7205.000063585
+   },
+   "bench_exit": 0,
+   "snapshots": 6,
+   "last_snapshot_secs": 198.938618218,
+   "basis_digest": "7e7de24a563e2494fc476901a78910e9f6436ca0e73c3fe762f7d08f787f0b68",
+   "smoke": false,
+   "promoted": true,
+   "promotion": "pending",
+   "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50111621701"
+  },
+  {
+   "schema": 1,
    "id": "45994012311",
    "commit": "54dea2e525b7ba6c783d1cd7da32fd604f623e6d",
    "pr": 6,
@@ -102,6 +161,7 @@
    "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/45994012311"
   },
   {
+   "schema": 1,
    "id": "45953685362",
    "commit": "83138963403e49c3874bce479dd168cf9d19e979",
    "pr": 4,
