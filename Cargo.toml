@@ -1,9 +1,16 @@
 [workspace]
-# `submission` is contestant code: it is built only by `bench-worker`'s
-# `submission` feature, inside the benchmark sandbox, and never as a
-# workspace member.
-exclude = ["submission"]
-members = ["bench", "bench-worker", "lattice-attack", "runner"]
+# `submission` and `forgery-submission` are contestant code: each is built
+# only by its worker's `submission` feature, inside the sandbox, and never as
+# a workspace member.
+exclude = ["forgery-submission", "submission"]
+members = [
+	"bench",
+	"bench-worker",
+	"forge",
+	"forge-worker",
+	"lattice-attack",
+	"runner",
+]
 resolver = "2"
 
 [workspace.dependencies]

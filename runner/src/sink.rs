@@ -23,7 +23,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use qp_rusty_crystals_lattice_attack::Basis;
+use qp_rusty_crystals_lattice_attack::{forgery::Candidate, Basis};
 
 use crate::stream::{max_frame_len, read_header, read_snapshot};
 
@@ -37,12 +37,46 @@ pub const START_WITHIN: Duration = Duration::from_secs(10);
 /// bounded whatever the stream does.
 pub const DRAIN_WITHIN: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Debug)]
+/// Checks that a frame body is a well-formed artifact of the expected shape,
+/// without trusting anything the sandbox reported about it. Returns a reason on
+/// rejection.
+pub type Validator = Box<dyn Fn(&[u8]) -> Result<(), String> + Send>;
+
 pub struct Options {
 	pub budget: Duration,
-	/// Dimension every accepted basis must have.
-	pub dim: usize,
 	pub start_within: Duration,
+	/// Largest frame body accepted, refused before any of it is read.
+	pub max_len: usize,
+	/// Accepts only well-formed frames of the expected shape.
+	pub validate: Validator,
+}
+
+impl Options {
+	/// A sink that accepts a `dim × dim` basis, as the key-recovery track
+	/// scores it.
+	pub fn for_basis(budget: Duration, start_within: Duration, dim: usize) -> Self {
+		Options {
+			budget,
+			start_within,
+			max_len: max_frame_len(dim),
+			validate: Box::new(move |bytes| {
+				Basis::read_binary(bytes, dim).map(|_| ()).map_err(|e| e.to_string())
+			}),
+		}
+	}
+
+	/// A sink that accepts a candidate `z` of `len` coefficients, as the
+	/// forgery track scores it.
+	pub fn for_candidate(budget: Duration, start_within: Duration, len: usize) -> Self {
+		Options {
+			budget,
+			start_within,
+			max_len: Candidate::max_binary_len(len),
+			validate: Box::new(move |bytes| {
+				Candidate::read_binary(bytes, len).map(|_| ()).map_err(|e| e.to_string())
+			}),
+		}
+	}
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,8 +170,8 @@ impl Sink {
 			self.rejected += 1;
 			return Verdict::Late;
 		}
-		match Basis::read_binary(bytes.as_slice(), self.options.dim) {
-			Ok(_) => {
+		match (self.options.validate)(bytes.as_slice()) {
+			Ok(()) => {
 				self.basis = Some(bytes);
 				self.snapshots += 1;
 				self.last_accepted = Some(at);
@@ -145,7 +179,7 @@ impl Sink {
 			},
 			Err(e) => {
 				self.rejected += 1;
-				Verdict::Invalid(e.to_string())
+				Verdict::Invalid(e)
 			},
 		}
 	}
@@ -225,7 +259,7 @@ pub fn collect(
 ) -> (Outcome, Drain) {
 	let (tx, rx) = mpsc::sync_channel(0);
 	let (reader_alive, reader_done) = mpsc::channel();
-	let max_len = max_frame_len(options.dim);
+	let max_len = options.max_len;
 	thread::spawn(move || {
 		let _reader_alive = reader_alive;
 		let mut input = Stamped { inner: input, last_read: Instant::now() };

@@ -11,43 +11,62 @@ keep it true when changing anything it describes.
 ## Layout
 
 - `lattice-attack/` – instance generation, the `Reducer` harness, the
-  certified verifier, `β_eff`, the binary basis format. Trusted.
+ certified verifier, `β_eff`, the binary basis format. Trusted. Also
+ `forgery`: the second track's fixed ML-DSA-44 instance, its `Candidate`
+ type and binary format, the signature-forgery judge (the real high-bits
+ predicate, scored against `B = γ₁ − β`), the `Forger` trait and the
+ `drive_forger` timed driver. Nothing in it depends on contestant code.
 - `runner/` – trusted binary: `seed` (verifies the drand beacon against the
-  pinned chain and the clock before deriving the seed), `sink` and `verify`.
-  Also a small library used by `bench` and `bench-worker`: CLI helpers, the
-  snapshot stream framing, the sink's acceptance rules and the host–worker
-  protocol. Must never depend on `submission`.
-- `bench/` – the host: runs the reducer under the harness in a worker
-  process it starts, and streams every counted basis to `runner sink`,
-  which writes the one the workflow scores. Never links `submission` and
-  has no feature that could.
+ pinned chain and the clock before deriving the seed), `sink` and `verify`
+ for the key-recovery track, and `forge-sink` and `forge-verify` for the
+ forgery track. Also a small library used by the hosts and the workers: CLI
+ helpers, the snapshot stream framing (shared by both tracks), the sink's
+ acceptance rules (generic over a validator: `Options::for_basis` /
+ `for_candidate`), and the two host–worker protocols (`worker`,
+ `forge_worker`). Must never depend on `submission` or `forgery-submission`.
+- `bench/` – the key-recovery host: runs the reducer under the harness in a
+ worker process it starts, and streams every counted basis to `runner sink`,
+ which writes the one the workflow scores. Never links `submission` and
+ has no feature that could.
 - `bench-worker/` – the only binary that links `submission`, and only under
-  its `submission` feature; takes the steps the host asks for and answers
-  each with the basis, over its standard input and output.
-- `submission/` – the contestant's crate. `main` always holds the record.
-  Not a workspace member. Its `Cargo.toml` sets `build = false` and every
-  submission must keep it identical to `main`'s.
+ its `submission` feature; takes the steps the host asks for and answers
+ each with the basis, over its standard input and output.
+- `forge/` – the forgery host: the key-recovery `bench` analogue. Runs the
+ forger under `drive_forger` in a `forge-worker` it starts, and streams every
+ counted candidate to `runner forge-sink`. Never links `forgery-submission`.
+- `forge-worker/` – the only binary that links `forgery-submission`, and only
+ under its `submission` feature; the forgery analogue of `bench-worker`.
+- `submission/` – the contestant's reducer crate (key-recovery track).
+ `main` always holds the record. Not a workspace member. Its `Cargo.toml`
+ sets `build = false` and every submission must keep it identical to `main`'s.
+- `forgery-submission/` – the contestant's forger crate (forgery track). Same
+ rules and freeze as `submission/`; also not a workspace member.
 - `.github/workflows/` – `intake` (PR label → submission commit → dispatch),
-  `benchmark` (job `bench`: sandboxed run → trusted verify → artifact; job
-  `publish`: records branch, promotion to `main`, PR comment, site dispatch).
-  `.github/scripts/publish.py` holds the records logic.
+ `benchmark` (job `bench`: sandboxed run → trusted verify → artifact; job
+ `publish`: records branch, promotion to `main`, PR comment, site dispatch),
+ and `forgery` (sandboxed forgery run → trusted `forge-verify` → artifact; no
+ publish job yet, as there is no forgery record). `.github/scripts/publish.py`
+ holds the records logic.
 - Branch `records` – `index.json` and `runs/<run_id>.json`, written only by
   `benchmark`'s `publish` job. The site reads it.
 
 ## Working rules
 
-- Trust boundary first. Contestant code runs only in `bench-worker`, as
-  the `contestant` user, with no network, in a process that holds nothing
-  of the run but its pipes to the host. Nothing else builds it:
-  `bench-worker` links `submission` only under its `submission` feature,
-  which only `benchmark.yml` enables. Never enable that feature, or pass
-  `--all-features`, anywhere else: scripts, CI, or editor settings (leave
-  rust-analyzer's `cargo.features` at its default, never `"all"`). Keep
-  the `submission/Cargo.toml` freeze in `intake` and `benchmark`, which is
-  what stops a submission running code at build time. Anything that scores
-  or publishes must be reachable without linking `submission` and must not
-  trust `report.json`, `events.jsonl` or the process exit code: the exit
-  code may block a promotion, never earn one.
+- Trust boundary first. Contestant code runs only in its worker —
+  `bench-worker` for key recovery, `forge-worker` for forgery — as the
+  `contestant` user, with no network, in a process that holds nothing of the
+  run but its pipes to the host. Nothing else builds it: each worker links
+  its submission crate only under its `submission` feature, which only that
+  track's workflow (`benchmark.yml`, `forgery.yml`) enables. Never enable
+  that feature, or pass `--all-features`, anywhere else: scripts, CI, or
+  editor settings (leave rust-analyzer's `cargo.features` at its default,
+  never `"all"`). Keep the submission `Cargo.toml` freeze in the workflows
+  that build it (`submission/` in `intake` and `benchmark`,
+  `forgery-submission/` in `forgery`), which is what stops a submission
+  running code at build time. Anything that scores or publishes must be
+  reachable without linking either submission crate and must not trust
+  `report.json`, `events.jsonl` or the process exit code: the exit code may
+  block a promotion, never earn one.
 - Scores come from `runner verify` on the basis the trusted sink wrote.
   `bench`, outside the sandbox, streams the harness's snapshots on its
   standard output; `runner sink`, with its own clock, keeps the newest one

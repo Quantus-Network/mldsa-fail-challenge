@@ -94,6 +94,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge"
+version = "0.1.0"
+dependencies = [
+ "qp-rusty-crystals-lattice-attack",
+ "runner",
+]
+
+[[package]]
+name = "forge-worker"
+version = "0.1.0"
+dependencies = [
+ "forgery-submission",
+ "qp-rusty-crystals-lattice-attack",
+ "runner",
+]
+
+[[package]]
+name = "forgery-submission"
+version = "0.1.0"
+dependencies = [
+ "qp-rusty-crystals-lattice-attack",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,254 @@
+# Runs one forgery submission for the fixed budget and judges what it left.
+#
+# The forgery track is independent of the key-recovery benchmark: a fixed
+# ML-DSA-44 public key and message (see lattice-attack::forgery), no per-run
+# drand lattice, and a different success condition (a short z satisfying the
+# ML-DSA high-bits predicate). There is no published record yet, so this
+# workflow runs and judges but does not promote or touch the records branch.
+#
+# Trust boundary: everything runs as the `runner` user except the build and
+# execution of `forge-worker`, the only binary that links the forgery
+# submission. Those run as the unprivileged `contestant` user with no network.
+# `forge`, the host, runs as `runner`: it starts the worker inside the sandbox,
+# drives the forger through two pipes and streams every candidate it counts on
+# its own standard output into `runner forge-sink`, a trusted process with its
+# own clock, which keeps the newest candidate that fully arrived by the deadline
+# and is the only writer of the scored file. The trusted `runner forge-verify`
+# judges that file. Nothing the sandboxed process prints or writes affects the
+# score: it holds no descriptor but its pipes to the host.
+name: Forgery
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Submission commit (on a submissions/pr-<n>-<sha> branch)
+        required: true
+      pr:
+        description: Pull request number
+        required: true
+      secs:
+        description: Budget override in seconds (smoke tests only)
+        default: ""
+  # Lets a workflow on a feature branch exercise this one before it reaches
+  # main, where workflow_dispatch becomes available.
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      pr:
+        type: string
+        required: true
+      secs:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  PR: ${{ inputs.pr }}
+  SECS: ${{ inputs.secs || vars.FORGE_SECS || '600' }}
+  # Backstop only: the sink stops accepting candidates at the deadline and the
+  # host ends the run itself; this kills a host that somehow does not.
+  KILL_AFTER_SECS: 120
+  WORK: /work
+  # Every sandboxed process lives in this cgroup (root-owned, not delegated,
+  # so the contestant can neither leave it nor touch its control files).
+  CGROUP: /sys/fs/cgroup/contestant
+  CARGO_TERM_COLOR: never
+
+jobs:
+  forge:
+    runs-on: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    # One run at a time, every queued run kept: timings are only comparable on
+    # an idle machine, and an approved run must never be dropped.
+    concurrency:
+      group: forgery
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # One commit on top of main touching only forgery-submission/, holding
+      # only regular files: no symlinks or submodules that could point the build
+      # or the metadata copy at something outside the submission. Its
+      # forgery-submission/Cargo.toml must be main's, which forbids build
+      # scripts.
+      - name: Check this is a forgery submission commit
+        run: |
+          git fetch --no-tags origin main
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
+          parent=$(git rev-parse HEAD^)
+          git merge-base --is-ancestor "$parent" origin/main
+          test -z "$(git diff --no-renames --name-only "$parent" HEAD | grep -v '^forgery-submission/' || true)"
+          test -z "$(git ls-tree -r HEAD forgery-submission | awk '$1 != "100644" && $1 != "100755"')"
+          # main's copy sets `build = false`: nothing runs at build time.
+          git diff --quiet origin/main HEAD -- forgery-submission/Cargo.toml
+
+      - name: Install toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          cargo fetch --locked
+
+      - name: Build the trusted runner and host
+        run: cargo build --release --locked --offline -p runner -p forge
+
+      - name: Create the sandbox user
+        run: |
+          sudo useradd --system --create-home --shell /usr/sbin/nologin contestant
+          sudo iptables -I OUTPUT -m owner --uid-owner contestant -j REJECT
+          sudo ip6tables -I OUTPUT -m owner --uid-owner contestant -j REJECT
+          chmod o+x "$HOME" && chmod -R a+rX "$HOME/.rustup"
+          sudo mkdir -p "$WORK/src" "$WORK/.cargo"
+          sudo rsync -a --exclude target --exclude .git ./ "$WORK/src/"
+          sudo cp -r "$HOME/.cargo/registry" "$WORK/.cargo/registry"
+          # The source tree stays root-owned, readable but not writable by the
+          # sandbox: the build writes only to target/ and its CARGO_HOME.
+          sudo mkdir "$WORK/src/target"
+          sudo chown -R contestant:contestant "$WORK/.cargo" "$WORK/src/target"
+          sudo mkdir "$CGROUP"
+          test -f "$CGROUP/cgroup.kill"
+          toolchain_bin=$(dirname "$(rustup which cargo)")
+          sudo tee /usr/local/bin/sandboxed >/dev/null <<EOF
+          #!/bin/sh
+          echo \$\$ > "$CGROUP/cgroup.procs"
+          exec sudo -u contestant env HOME=/home/contestant PATH="$toolchain_bin:/usr/bin:/bin" RUSTUP_HOME="$HOME/.rustup" CARGO_HOME="$WORK/.cargo" "\$@"
+          EOF
+          sudo chmod 755 /usr/local/bin/sandboxed
+          echo "SANDBOX=sudo /usr/local/bin/sandboxed" >> "$GITHUB_ENV"
+          # What the host starts as its worker: the sandboxed binary, with the
+          # host's pipes as its standard input and output.
+          sudo tee /usr/local/bin/sandboxed-worker >/dev/null <<EOF
+          #!/bin/sh
+          exec sudo -n /usr/local/bin/sandboxed "$WORK/src/target/release/forge-worker"
+          EOF
+          sudo chmod 755 /usr/local/bin/sandboxed-worker
+          sudo /usr/local/bin/sandboxed sh -c 'curl -sS --max-time 5 https://api.github.com >/dev/null 2>&1 && exit 1 || echo "network blocked"'
+          sudo /usr/local/bin/sandboxed sh -c 'test "$(cat /proc/self/cgroup)" = "0::/contestant" && ! echo 0 > '"$CGROUP"'/cgroup.freeze 2>/dev/null && echo "cgroup confined"'
+
+      # Contestant output reaches the job log only between stop-commands
+      # markers, so it cannot issue workflow commands.
+      - name: Build the submission (sandboxed)
+        run: |
+          cd "$WORK/src"
+          guard=$(openssl rand -hex 16)
+          echo "::stop-commands::$guard"
+          $SANDBOX cargo build --release --locked --offline -p forge-worker --features submission 2>&1 | tail -n 40
+          echo "::$guard::"
+          test -x "$WORK/src/target/release/forge-worker"
+          # Nothing a build script started survives into the run.
+          echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
+          test -z "$(cat "$CGROUP/cgroup.procs")"
+
+      - name: Run the submission (sandboxed)
+        id: run
+        run: |
+          mkdir -p trusted
+          started=$(date -u +%FT%TZ)
+          echo "started=$started" >> "$GITHUB_OUTPUT"
+          # The sink reads the candidate stream from a FIFO only this shell can
+          # open; the host inherits its write end as standard output and starts
+          # the worker with pipes of its own, so no sandboxed process holds the
+          # stream or a path to the scored file. The sink's clock starts when
+          # the stream's header arrives, and it writes trusted/z.bin at its
+          # deadline whatever the sandbox does next.
+          mkfifo -m 600 trusted/candidates
+          target/release/runner forge-sink --secs "$SECS" \
+            --z trusted/z.bin --meta trusted/sink.json \
+            < trusted/candidates > trusted/sink.log 2>&1 &
+          sink_pid=$!
+          timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
+            target/release/forge --secs "$SECS" \
+            --z - --worker /usr/local/bin/sandboxed-worker \
+            --report trusted/report.json \
+            > trusted/candidates 2> trusted/forge.log &
+          forge_pid=$!
+
+          wait $forge_pid && status=0 || status=$?
+          echo "forge exit $status"
+          echo "exit=$status" >> "$GITHUB_OUTPUT"
+          echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          rm -f trusted/candidates
+          # Ends whatever is left in the sandbox: the host cannot signal a
+          # worker started through sudo.
+          echo 1 | sudo tee "$CGROUP/cgroup.kill" >/dev/null
+          wait $sink_pid && sink_status=0 || sink_status=$?
+          guard=$(openssl rand -hex 16)
+          echo "::stop-commands::$guard"
+          tail -n 5 trusted/forge.log || true
+          echo "::$guard::"
+          cat trusted/sink.log
+          test "$sink_status" -eq 0
+          test -s trusted/z.bin
+
+      - name: Verify (trusted)
+        id: verify
+        timeout-minutes: 5
+        run: |
+          target/release/runner forge-verify \
+            --z trusted/z.bin --score trusted/score.json && status=0 || status=$?
+          case $status in
+            0) echo "status=accepted" >> "$GITHUB_OUTPUT" ;;
+            1) echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "runner forge-verify exited $status"
+              exit 1 ;;
+          esac
+          test -s trusted/score.json
+
+      - name: Record metadata
+        if: always()
+        env:
+          PR_INPUT: ${{ inputs.pr }}
+          STARTED: ${{ steps.run.outputs.started }}
+          FINISHED: ${{ steps.run.outputs.finished }}
+          FORGE_EXIT: ${{ steps.run.outputs.exit }}
+          RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
+          SMOKE: ${{ inputs.secs != '' }}
+        run: |
+          mkdir -p trusted
+          jq -n \
+            --arg commit "$COMMIT" \
+            --argjson pr "$PR_INPUT" \
+            --arg started "$STARTED" \
+            --arg finished "$FINISHED" \
+            --argjson budget_secs "$SECS" \
+            --arg runner_label "$RUNNER_LABEL" \
+            --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)" \
+            --argjson vcpus "$(nproc)" \
+            --argjson forge_exit "${FORGE_EXIT:-null}" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --argjson smoke "$SMOKE" \
+            '{track: "forgery", commit: $commit, pr: $pr, started: $started, finished: $finished,
+              budget_secs: $budget_secs, runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
+              forge_exit: $forge_exit, run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
+            > trusted/meta.json
+          if [ -s trusted/score.json ]; then
+            {
+              echo "### Forgery submission \`${COMMIT:0:12}\` (PR #$PR)"
+              echo
+              echo '```'
+              cat trusted/score.json | jq .
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: forgery-run
+          path: trusted
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Report the verdict
+        run: test "${{ steps.verify.outputs.status }}" = accepted

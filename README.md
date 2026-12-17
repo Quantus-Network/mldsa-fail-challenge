@@ -12,3 +12,15 @@ contestants edit, which is built only inside the benchmark sandbox, never by
 the workspace's own builds and tests. `main`
 always contains the best verified reducer. Results are published at
 [mldsa.fail](https://mldsa.fail).
+
+## Two tracks
+
+- **Key recovery** (the original): reduce the ML-DSA-44 public-matrix lattice
+  as far as you can. The instance is fresh per run; the score is the
+  log-potential improvement. See [`CHALLENGE.md`](CHALLENGE.md).
+- **Signature forgery**: forge a short ML-DSA-44 signature for one fixed public
+  key and message — a Module-SIS problem, scored by how far the response vector
+  `z` stays under the acceptance bound `B = γ₁ − β`. It shares the same trust
+  boundary and sandbox but its own crate (`forgery-submission`), host (`forge`),
+  worker (`forge-worker`) and judge (`lattice-attack::forgery`,
+  `runner forge-verify`). See [`CHALLENGE-FORGERY.md`](CHALLENGE-FORGERY.md).
