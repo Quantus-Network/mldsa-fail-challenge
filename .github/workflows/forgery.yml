@@ -6,6 +6,12 @@
 # ML-DSA high-bits predicate). There is no published record yet, so this
 # workflow runs and judges but does not promote or touch the records branch.
 #
+# There is no intake for this track: a maintainer dispatches this workflow,
+# from main, on the pull request head they reviewed. The workflow itself
+# replays that head's forgery-submission/ onto main as a single commit and
+# scores that, so a submission may carry any number of commits and the trusted
+# crates built are always main's.
+#
 # Trust boundary: everything runs as the `runner` user except the build and
 # execution of `forge-worker`, the only binary that links the forgery
 # submission. Those run as the unprivileged `contestant` user with no network.
@@ -22,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Submission commit (on a submissions/pr-<n>-<sha> branch)
+        description: Pull request head to run; only its forgery-submission/ is taken
         required: true
       pr:
         description: Pull request number
@@ -72,22 +78,41 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
-      # One commit on top of main touching only forgery-submission/, holding
-      # only regular files: no symlinks or submodules that could point the build
-      # or the metadata copy at something outside the submission. Its
-      # forgery-submission/Cargo.toml must be main's, which forbids build
-      # scripts.
+      # The dispatched commit is a pull request head with whatever history the
+      # contestant gave it. Nothing of it is checked out or executed: only its
+      # forgery-submission/ tree is read from the object store and replayed onto
+      # main as one commit, which is what gets built and scored, so every
+      # trusted crate is main's. A head that changes anything else is refused.
+      - name: Replay the submission onto main
+        id: replay
+        run: |
+          git fetch --no-tags origin main "$COMMIT"
+          outside=$(git diff --no-renames --name-only "$(git merge-base origin/main "$COMMIT")" "$COMMIT" | grep -v '^forgery-submission/' || true)
+          if [ -n "$outside" ]; then
+            printf 'The submission changes files outside forgery-submission/:\n%s\n' "$outside"
+            exit 1
+          fi
+          git checkout -q --detach origin/main
+          git rm -r -q forgery-submission
+          git checkout "$COMMIT" -- forgery-submission
+          git add -A forgery-submission
+          git -c user.name=mldsa.fail -c user.email=mldsa.fail@users.noreply.github.com \
+            commit -q -m "PR #$PR: forgery submission $COMMIT replayed onto main $(git rev-parse --short origin/main)"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # What is about to be built, checked on its own: one commit on top of
+      # main touching only forgery-submission/, holding only regular files (no
+      # symlinks or submodules that could point the build or the metadata copy
+      # at something outside the submission), with main's
+      # forgery-submission/Cargo.toml, which forbids build scripts.
       - name: Check this is a forgery submission commit
         run: |
-          git fetch --no-tags origin main
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
-          parent=$(git rev-parse HEAD^)
-          git merge-base --is-ancestor "$parent" origin/main
-          test -z "$(git diff --no-renames --name-only "$parent" HEAD | grep -v '^forgery-submission/' || true)"
+          test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)"
+          test -z "$(git diff --no-renames --name-only origin/main HEAD | grep -v '^forgery-submission/' || true)"
           test -z "$(git ls-tree -r HEAD forgery-submission | awk '$1 != "100644" && $1 != "100755"')"
           # main's copy sets `build = false`: nothing runs at build time.
           git diff --quiet origin/main HEAD -- forgery-submission/Cargo.toml
@@ -208,6 +233,7 @@ jobs:
         if: always()
         env:
           PR_INPUT: ${{ inputs.pr }}
+          REPLAYED: ${{ steps.replay.outputs.sha }}
           STARTED: ${{ steps.run.outputs.started }}
           FINISHED: ${{ steps.run.outputs.finished }}
           FORGE_EXIT: ${{ steps.run.outputs.exit }}
@@ -217,6 +243,7 @@ jobs:
           mkdir -p trusted
           jq -n \
             --arg commit "$COMMIT" \
+            --arg replayed "$REPLAYED" \
             --argjson pr "$PR_INPUT" \
             --arg started "$STARTED" \
             --arg finished "$FINISHED" \
@@ -228,8 +255,9 @@ jobs:
             --arg run_id "$GITHUB_RUN_ID" \
             --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson smoke "$SMOKE" \
-            '{track: "forgery", commit: $commit, pr: $pr, started: $started, finished: $finished,
-              budget_secs: $budget_secs, runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
+            '{track: "forgery", commit: $commit, replayed: $replayed, pr: $pr, started: $started,
+              finished: $finished, budget_secs: $budget_secs,
+              runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
               forge_exit: $forge_exit, run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
             > trusted/meta.json
           if [ -s trusted/score.json ]; then

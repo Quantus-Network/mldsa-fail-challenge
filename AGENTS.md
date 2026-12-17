@@ -44,9 +44,11 @@ keep it true when changing anything it describes.
 - `.github/workflows/` – `intake` (PR label → submission commit → dispatch),
  `benchmark` (job `bench`: sandboxed run → trusted verify → artifact; job
  `publish`: records branch, promotion to `main`, PR comment, site dispatch),
- and `forgery` (sandboxed forgery run → trusted `forge-verify` → artifact; no
- publish job yet, as there is no forgery record). `.github/scripts/publish.py`
- holds the records logic.
+ and `forgery` (maintainer dispatch on a PR head → trusted replay of its
+ `forgery-submission/` onto `main` as one commit → sandboxed forgery run →
+ trusted `forge-verify` → artifact; no intake and no publish job yet, as
+ there is no forgery record). `.github/scripts/publish.py` holds the records
+ logic.
 - Branch `records` – `index.json` and `runs/<run_id>.json`, written only by
   `benchmark`'s `publish` job. The site reads it.
 

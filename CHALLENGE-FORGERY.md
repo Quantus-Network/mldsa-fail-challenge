@@ -128,12 +128,20 @@ thing judged: nothing in your sandbox holds that stream. Return when
    Only that `forge-worker` build compiles your crate: the workspace's own
    `cargo test` and `clippy` leave it out, and `forge` itself never links it.
 
-2. Open a pull request against `main`. A forgery run touches **only**
+2. Open a pull request against `main`. Your branch may hold as many commits as
+   you like, and may be behind `main`; it must change **only**
    `forgery-submission/`, and `forgery-submission/Cargo.toml` must stay
    identical to `main`'s (it sets `build = false`: no build scripts).
 
-3. A maintainer triggers the Forgery workflow on your branch head. The result —
-   the score, and `z.bin` — is posted as a run artifact.
+3. A maintainer dispatches the Forgery workflow on your pull request's head
+   commit. The workflow does not check out or run that commit: it reads its
+   `forgery-submission/` tree, replays it onto the current `main` as one commit
+   of its own, and builds and scores that. Everything outside your crate is
+   therefore `main`'s, whatever your branch is based on. A head that changes
+   anything else, holds a symlink or submodule under `forgery-submission/`, or
+   alters `forgery-submission/Cargo.toml` is refused before anything is built.
+   The result — the score, `z.bin` and the replayed commit's hash — is posted
+   as a run artifact.
 
 ## Dependencies and sandbox
 
