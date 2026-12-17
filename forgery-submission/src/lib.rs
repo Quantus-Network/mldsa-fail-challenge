@@ -1,38 +1,34 @@
 //! The contestant's forger. Everything in this crate is yours to change,
 //! including dependencies; nothing outside it is part of a submission.
 //!
-//! The runner calls [`forger`] once per run, then calls `step` repeatedly,
-//! starting from the all-zero candidate, until the budget is spent. The
-//! candidate `z` left by the last step that returned in time is judged and
-//! scored. See `CHALLENGE-FORGERY.md` at the repository root for the fixed
-//! instance, the rules and the scoring.
+//! The runner calls [`forger`] once per run with the public key derived for
+//! this submission, then calls `step` repeatedly, starting from the all-zero
+//! candidate, until the budget is spent. The candidate left by the last step
+//! that returned in time is judged and scored. See `CHALLENGE-FORGERY.md` at
+//! the repository root for the contract.
 
 use qp_rusty_crystals_lattice_attack::{
 	forgery::{Candidate, Forger, ForgeryInstance},
 	Step, StepContext,
 };
 
-/// Builds the forger the runner times. The reference returns the free linear
-/// solution to `Az ≡ c·2^D·t1`: a valid forgery, but one whose coefficients
-/// fill `Z_q`, far over the bound `B`. Shortening it towards `‖z‖∞ < B` is the
-/// challenge.
-pub fn forger() -> impl Forger {
-	FreeSolution { instance: ForgeryInstance::fixed() }
+/// Builds the forger the runner times. `instance` carries the derived public
+/// key `(A, t)` and the fixed message; this starter does not change the
+/// candidate. Any method of filling it in is allowed.
+pub fn forger(instance: &ForgeryInstance) -> impl Forger {
+	Starter { public_key: *instance.public_key() }
 }
 
-struct FreeSolution {
-	instance: ForgeryInstance,
+struct Starter {
+	public_key: [u8; qp_rusty_crystals_lattice_attack::forgery::PUBLIC_KEY_BYTES],
 }
 
-impl Forger for FreeSolution {
+impl Forger for Starter {
 	fn name(&self) -> String {
-		"free-solution".into()
+		format!("starter-{:02x}", self.public_key[0])
 	}
 
-	fn step(&mut self, candidate: &mut Candidate, _ctx: &StepContext) -> Step {
-		if let Some(z) = self.instance.particular_solution() {
-			*candidate = z;
-		}
+	fn step(&mut self, _candidate: &mut Candidate, _ctx: &StepContext) -> Step {
 		Step::Done
 	}
 }

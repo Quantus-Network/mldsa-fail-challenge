@@ -7,22 +7,27 @@
 //! shares a process with that stream.
 //!
 //! ```text
-//! forge --secs S --z OUT|- [--worker PATH] [--snapshot-secs 30] [--report FILE]
+//! forge --secs S --z OUT|- --public-key FILE
+//!       [--submission HEX] [--randomness FILE]
+//!       [--worker PATH] [--snapshot-secs 30] [--report FILE]
 //! ```
 //!
 //! `--worker` is the worker to start, by default `forge-worker` beside this
-//! binary. With `--z -`, every counted candidate is written to standard output
-//! as a frame of the snapshot stream (`runner::stream`), starting with the
-//! all-zero candidate; the sink on the other end decides which one arrived in
-//! time. With a path, the file always holds a complete candidate: the newest
-//! counted one, replaced atomically. The clock starts when the process does,
-//! before the worker is started, and bounds the worker's introduction as well
-//! as every step. Exits non-zero if the forger's process failed or wedged past
-//! the deadline, during its construction included.
+//! binary. The public key is derived here from the submission and 32 bytes of
+//! randomness, written to `--public-key`, and passed to the worker; the seed
+//! and the signing key are not. With `--z -`, every counted candidate is
+//! written to standard output as a frame of the snapshot stream
+//! (`runner::stream`), starting with the all-zero candidate; the sink on the
+//! other end decides which one arrived in time. With a path, the file always
+//! holds a complete candidate: the newest counted one, replaced atomically.
+//! The clock starts when the process does, before the worker is started, and
+//! bounds the worker's introduction as well as every step. Exits non-zero if
+//! the forger's process failed or wedged past the deadline, during its
+//! construction included.
 
 use std::{
 	fs::{self, File},
-	io::{self, BufWriter, Write},
+	io::{self, BufWriter, Read, Write},
 	path::{Path, PathBuf},
 	process::{Command, ExitCode, Stdio},
 	time::{Duration, Instant},
@@ -30,7 +35,7 @@ use std::{
 
 use qp_rusty_crystals_lattice_attack::{
 	drive_forger,
-	forgery::{Candidate, Z_LEN},
+	forgery::{Candidate, ForgeryInstance, Z_LEN},
 	harness::{Budget, Termination},
 };
 use runner::{
@@ -40,7 +45,9 @@ use runner::{
 };
 
 const USAGE: &str = "usage:
-  forge --secs S --z OUT|- [--worker PATH] [--snapshot-secs 30] [--report FILE]";
+  forge --secs S --z OUT|- --public-key FILE
+        [--submission HEX] [--randomness FILE]
+        [--worker PATH] [--snapshot-secs 30] [--report FILE]";
 
 fn main() -> ExitCode {
 	let started = Instant::now();
@@ -76,6 +83,27 @@ fn forge(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
 		),
 	};
 
+	let submission = match flags.get("submission") {
+		Some(hex) => decode_hex(hex)?,
+		None => b"mldsa.fail/forgery-track/local".to_vec(),
+	};
+	let mut randomness = [0u8; 32];
+	match flags.get("randomness") {
+		Some(path) => {
+			let bytes = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+			randomness =
+				bytes.as_slice().try_into().map_err(|_| format!("{path}: expected 32 bytes"))?;
+		},
+		None => File::open("/dev/urandom")
+			.and_then(|mut f| f.read_exact(&mut randomness))
+			.map_err(|e| format!("/dev/urandom: {e}"))?,
+	};
+	let instance = ForgeryInstance::derive(&submission, &randomness);
+	randomness.fill(0);
+	let public_key_path = flags.required("public-key")?;
+	fs::write(public_key_path, instance.public_key())
+		.map_err(|e| format!("{public_key_path}: {e}"))?;
+
 	let mut spawned = Command::new(&worker)
 		.stdin(Stdio::piped())
 		.stdout(Stdio::piped())
@@ -83,8 +111,14 @@ fn forge(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
 		.map_err(|e| format!("{}: {e}", worker.display()))?;
 	let (requests, responses) = (spawned.stdin.take().unwrap(), spawned.stdout.take().unwrap());
 	let mut child = Some(spawned);
-	let connected = RemoteForger::connect(requests, responses, Z_LEN, started + budget.wall)
-		.map_err(|e| format!("worker: {e}"));
+	let connected = RemoteForger::connect(
+		requests,
+		responses,
+		Z_LEN,
+		instance.public_key(),
+		started + budget.wall,
+	)
+	.map_err(|e| format!("worker: {e}"));
 
 	let outcome = connected.map(|forger| {
 		let (final_candidate, termination) =
@@ -186,6 +220,17 @@ impl SnapshotWriter {
 			}
 		}
 	}
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
+	let text = text.trim().trim_start_matches("0x");
+	if !text.len().is_multiple_of(2) {
+		return Err("--submission: odd length".into());
+	}
+	(0..text.len())
+		.step_by(2)
+		.map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| format!("--submission: {e}")))
+		.collect()
 }
 
 fn write_candidate_frame(w: &mut impl Write, candidate: &Candidate) -> io::Result<()> {

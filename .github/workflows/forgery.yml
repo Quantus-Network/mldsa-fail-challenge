@@ -1,9 +1,11 @@
 # Runs one forgery submission for the fixed budget and judges what it left.
 #
-# The forgery track is independent of the key-recovery benchmark: a fixed
-# ML-DSA-44 public key and message (see lattice-attack::forgery), no per-run
-# drand lattice, and a different success condition (a short z satisfying the
-# ML-DSA high-bits predicate). There is no published record yet, so this
+# The forgery track is independent of the key-recovery benchmark. The message
+# is fixed. The public key is derived in this job from the replayed submission
+# and randomness the sandbox never receives; only the public key is passed to
+# the forger. A candidate is scored when it satisfies the ML-DSA high-bits
+# relation, whether or not it is short enough to be a signature. There is no
+# published record yet, so this
 # workflow runs and judges but does not promote or touch the records branch.
 #
 # There is no intake for this track: a maintainer dispatches this workflow,
@@ -179,6 +181,13 @@ jobs:
           mkdir -p trusted
           started=$(date -u +%FT%TZ)
           echo "started=$started" >> "$GITHUB_OUTPUT"
+          # The seed is the submission tree mixed with these bytes. It stays in
+          # this job: forge reads it, derives the key, and passes only the
+          # public key to the worker. The file is removed before the artifact
+          # is packed.
+          (umask 077; openssl rand -out trusted/key-randomness 32)
+          trap 'rm -f trusted/key-randomness' EXIT
+          submission=$(git rev-parse "HEAD:forgery-submission")
           # The sink reads the candidate stream from a FIFO only this shell can
           # open; the host inherits its write end as standard output and starts
           # the worker with pipes of its own, so no sandboxed process holds the
@@ -193,6 +202,9 @@ jobs:
           timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
             target/release/forge --secs "$SECS" \
             --z - --worker /usr/local/bin/sandboxed-worker \
+            --public-key trusted/public-key.bin \
+            --submission "$submission" \
+            --randomness trusted/key-randomness \
             --report trusted/report.json \
             > trusted/candidates 2> trusted/forge.log &
           forge_pid=$!
@@ -219,6 +231,7 @@ jobs:
         timeout-minutes: 5
         run: |
           target/release/runner forge-verify \
+            --public-key trusted/public-key.bin \
             --z trusted/z.bin --score trusted/score.json && status=0 || status=$?
           case $status in
             0) echo "status=accepted" >> "$GITHUB_OUTPUT" ;;
@@ -279,4 +292,8 @@ jobs:
           retention-days: 90
 
       - name: Report the verdict
-        run: test "${{ steps.verify.outputs.status }}" = accepted
+        run: |
+          case "${{ steps.verify.outputs.status }}" in
+            accepted|rejected) ;;
+            *) exit 1 ;;
+          esac

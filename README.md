@@ -18,9 +18,10 @@ always contains the best verified reducer. Results are published at
 - **Key recovery** (the original): reduce the ML-DSA-44 public-matrix lattice
   as far as you can. The instance is fresh per run; the score is the
   log-potential improvement. See [`CHALLENGE.md`](CHALLENGE.md).
-- **Signature forgery**: forge a short ML-DSA-44 signature for one fixed public
-  key and message — a Module-SIS problem, scored by how far the response vector
-  `z` stays under the acceptance bound `B = γ₁ − β`. It shares the same trust
-  boundary and sandbox but its own crate (`forgery-submission`), host (`forge`),
-  worker (`forge-worker`) and judge (`lattice-attack::forgery`,
-  `runner forge-verify`). See [`CHALLENGE-FORGERY.md`](CHALLENGE-FORGERY.md).
+- **Signature forgery**: the harness derives an ML-DSA-44 public key from the
+  submission and the forger returns a candidate for the fixed message. The
+  score is how far the response `z` exceeds `B = γ₁ − β` after the high-bits
+  relation, with the norm bound removed. It shares the same trust boundary and
+  sandbox but its own crate (`forgery-submission`), host (`forge`), worker
+  (`forge-worker`) and judge (`lattice-attack::forgery`, `runner forge-verify`).
+  See [`CHALLENGE-FORGERY.md`](CHALLENGE-FORGERY.md).

@@ -12,10 +12,11 @@ keep it true when changing anything it describes.
 
 - `lattice-attack/` – instance generation, the `Reducer` harness, the
  certified verifier, `β_eff`, the binary basis format. Trusted. Also
- `forgery`: the second track's fixed ML-DSA-44 instance, its `Candidate`
- type and binary format, the signature-forgery judge (the real high-bits
- predicate, scored against `B = γ₁ − β`), the `Forger` trait and the
- `drive_forger` timed driver. Nothing in it depends on contestant code.
+ `forgery`: the second track's per-submission ML-DSA-44 public key, its
+ `Candidate` `(z, challenge, hint)` and binary format, the signature-forgery
+ judge (the high-bits relation with the norm bound removed, scored against
+ `B = γ₁ − β`), the `Forger` trait and the `drive_forger` timed driver.
+ Nothing in it depends on contestant code.
 - `runner/` – trusted binary: `seed` (verifies the drand beacon against the
  pinned chain and the clock before deriving the seed), `sink` and `verify`
  for the key-recovery track, and `forge-sink` and `forge-verify` for the

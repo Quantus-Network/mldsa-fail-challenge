@@ -1,16 +1,15 @@
-//! The signature-forgery track: a Module-SIS forgery against a fixed
-//! ML-DSA-44 public key and message.
+//! The signature-forgery track: a Module-SIS forgery against an ML-DSA-44
+//! public key derived for one submission, and one fixed message.
 //!
 //! The key-recovery track reduces a q-ary lattice; this one is different. The
-//! instance is one fixed public key `(A, t)` and one fixed message, the same
-//! for every contestant (see [`ForgeryInstance::fixed`]). A submission returns
-//! a candidate `z`: the `l·N = 1024` coefficients of the ML-DSA response
-//! vector. The judge accepts `z` only if it satisfies the *real* ML-DSA
-//! verification predicate — the high-bits check the stock verifier uses — for
-//! the fixed challenge and an empty hint, i.e. the stock verifier accepts the
-//! signature `(c̃, z, ∅)`. Solving the equation with some (long) `z` is easy
-//! linear algebra over `Z_q`; the score is how short `z` is in the infinity
-//! norm.
+//! harness derives the public key `(A, t)` from the submission and passes only
+//! that to the forger ([`ForgeryInstance::derive`]). The message is the
+//! published constant [`FORGERY_MESSAGE`]. Nothing pins a commitment, the high
+//! bits `w1`, or the challenge: a candidate carries its own response `z`,
+//! challenge and hint, and may arrive at them by any method. The judge ranks
+//! `z` when it satisfies the ML-DSA high-bits relation, with the infinity-norm
+//! bound taken out. A longer `z` still receives a finite score; one that fails
+//! the relation does not.
 //!
 //! ## Score
 //!
@@ -37,10 +36,12 @@ use core::fmt;
 
 use qp_rusty_crystals_dilithium::{
 	fips202::{shake256, shake256_absorb, shake256_finalize, shake256_squeeze, Shake256State},
+	ml_dsa_44::Keypair,
 	packing,
 	params::{self, ml_dsa_44 as p44},
 	poly::{self, Poly},
 	polyvec::{self, Polyvec},
+	SensitiveBytes32,
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,11 @@ const KW1: usize = K * W1;
 const PK: usize = p44::PUBLICKEYBYTES;
 const RING_DIM: usize = params::N as usize;
 const SHIFT_D: u32 = params::D as u32;
+const HINT_LEN: usize = K * RING_DIM;
+
+/// Domain separating the per-submission public key from every other SHAKE256
+/// this repository derives.
+const KEY_DOMAIN: &[u8] = b"mldsa.fail/forgery-key/v1";
 
 /// Coefficients of a candidate `z`: `l` polynomials of `N` coefficients each.
 pub const Z_LEN: usize = L * RING_DIM;
@@ -82,38 +88,44 @@ pub const BETA: i64 = p44::BETA as i64;
 /// condition than a valid signature.
 pub const B: i64 = GAMMA1 - BETA;
 
-/// The fixed ML-DSA-44 public key `(A, t1)` the track forges against, packed as
-/// FIPS 204 `pkEncode`. Generated once by honest key generation; the secret key
-/// and the entropy that produced it were discarded, so no one can sign — the
-/// track is to forge, not to recover the key. This public data *is* the
-/// instance: there is no seed to publish.
-pub static FORGERY_PUBLIC_KEY: &[u8; PK] = include_bytes!("forgery_public_key.bin");
+/// Packed ML-DSA-44 public key size. This is all of the derived key that
+/// crosses into contestant code.
+pub const PUBLIC_KEY_BYTES: usize = PK;
 
 /// The fixed message every contestant forges a signature for. Published in the
-/// docs.
+/// docs. The public key changes with the submission; this does not.
 pub const FORGERY_MESSAGE: &[u8] = b"mldsa.fail/forgery-track/message/v1";
 
-/// A candidate response vector `z`: `Z_LEN` integer coefficients.
+/// A candidate signature: the response `z`, the challenge, and the hint. The
+/// harness chooses none of the three. Only `z` is scored; the challenge and
+/// hint are what the high-bits relation is checked against.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
 	pub coeffs: Vec<i64>,
+	pub challenge: [u8; CD],
+	/// One byte per coefficient, `0` or `1`, in the same order as `z`'s
+	/// polynomial vector: polynomial, then coefficient.
+	pub hint: Vec<u8>,
 }
 
-const CANDIDATE_MAGIC: &[u8] = b"mldsa.fail forgery z v1\n";
+const CANDIDATE_MAGIC: &[u8] = b"mldsa.fail forgery z v2\n";
 
 impl Candidate {
 	/// The all-zero candidate: a valid shape, but never a valid forgery.
 	pub fn zeros() -> Self {
-		Candidate { coeffs: vec![0; Z_LEN] }
+		Candidate { coeffs: vec![0; Z_LEN], challenge: [0; CD], hint: vec![0; HINT_LEN] }
 	}
 
-	pub fn new(coeffs: Vec<i64>) -> Self {
-		Candidate { coeffs }
+	pub fn new(coeffs: Vec<i64>, challenge: [u8; CD], hint: Vec<u8>) -> Self {
+		Candidate { coeffs, challenge, hint }
 	}
 
 	/// Compact encoding: magic, coefficient count, then every coefficient as a
 	/// zigzag LEB128 varint.
 	pub fn write_binary(&self, mut w: impl std::io::Write) -> std::io::Result<()> {
+		if self.hint.len() != HINT_LEN || self.hint.iter().any(|&bit| bit > 1) {
+			return Err(invalid("the hint must be one 0 or 1 byte per coefficient"));
+		}
 		let len = u32::try_from(self.coeffs.len()).map_err(|_| invalid("too many coefficients"))?;
 		let mut buf = Vec::with_capacity(CANDIDATE_MAGIC.len() + 4 + 5 * self.coeffs.len());
 		buf.extend_from_slice(CANDIDATE_MAGIC);
@@ -126,13 +138,16 @@ impl Candidate {
 			}
 			buf.push(zigzag as u8);
 		}
+		buf.extend_from_slice(&self.challenge);
+		buf.extend_from_slice(&self.hint);
 		w.write_all(&buf)
 	}
 
 	/// Upper bound on the [`Self::write_binary`] size of a `len`-coefficient
-	/// candidate: the header plus at most ten varint bytes per coefficient.
+	/// candidate: the header, at most ten varint bytes per coefficient, and the
+	/// fixed challenge and hint.
 	pub fn max_binary_len(len: usize) -> usize {
-		CANDIDATE_MAGIC.len() + 4 + 10 * len
+		CANDIDATE_MAGIC.len() + 4 + 10 * len + CD + HINT_LEN
 	}
 
 	/// Inverse of [`Self::write_binary`] for a candidate of exactly `len`
@@ -149,10 +164,17 @@ impl Candidate {
 		}
 		let coeffs =
 			(0..len).map(|_| read_varint(&mut r)).collect::<std::io::Result<Vec<i64>>>()?;
+		let mut challenge = [0u8; CD];
+		r.read_exact(&mut challenge)?;
+		let mut hint = vec![0u8; HINT_LEN];
+		r.read_exact(&mut hint)?;
+		if hint.iter().any(|&bit| bit > 1) {
+			return Err(invalid("a hint byte is not 0 or 1"));
+		}
 		if !r.fill_buf()?.is_empty() {
 			return Err(invalid("trailing bytes"));
 		}
-		Ok(Candidate { coeffs })
+		Ok(Candidate { coeffs, challenge, hint })
 	}
 }
 
@@ -181,18 +203,23 @@ fn read_varint(r: &mut impl std::io::BufRead) -> std::io::Result<i64> {
 pub enum ForgeryRejection {
 	/// `z` did not have exactly [`Z_LEN`] coefficients.
 	WrongLength { len: usize, expected: usize },
-	/// `z` does not satisfy the ML-DSA verification predicate (the high-bits
-	/// check). The zero vector fails here.
+	/// `z` does not satisfy the ML-DSA high-bits relation. The zero vector fails
+	/// here. Length is not the reason: a long `z` that meets the relation is
+	/// scored.
 	EquationUnsatisfied,
+	/// The derived public key is one the ML-DSA verifier rejects before the
+	/// high-bits relation. Honest derivation does not produce one.
+	DegeneratePublicKey,
 }
 
 impl fmt::Display for ForgeryRejection {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
 			ForgeryRejection::WrongLength { len, expected } =>
-				write!(f, "candidate has {len} coefficients, expected {expected}"),
+				write!(f, "candidate has {len} entries, expected {expected}"),
 			ForgeryRejection::EquationUnsatisfied =>
-				write!(f, "z does not satisfy the ML-DSA verification predicate"),
+				write!(f, "z does not satisfy the ML-DSA high-bits relation"),
+			ForgeryRejection::DegeneratePublicKey => write!(f, "the public key is degenerate"),
 		}
 	}
 }
@@ -216,43 +243,38 @@ pub struct ForgeryScore {
 	pub valid_signature: bool,
 }
 
-/// A fixed forgery instance: one ML-DSA-44 public key and one message, with
-/// the challenge and empty hint that make the target commitment `w1 = 0`.
+/// The public key and fixed message a forger runs against. The challenge and
+/// the hint are not part of it: the candidate brings both.
 #[derive(Clone)]
 pub struct ForgeryInstance {
 	pk: [u8; PK],
 	message: Vec<u8>,
-	/// The challenge seed `c̃`.
-	challenge_seed: [u8; CD],
-	/// The verification hint. Empty for the fixed instance.
-	hint: Polyvec<K>,
 }
 
 impl ForgeryInstance {
-	/// The canonical instance: the published public key [`FORGERY_PUBLIC_KEY`]
-	/// and the message [`FORGERY_MESSAGE`], with target commitment `w1 = 0`.
-	pub fn fixed() -> Self {
-		Self::from_public_key(*FORGERY_PUBLIC_KEY, FORGERY_MESSAGE.to_vec())
+	/// Derive the ML-DSA-44 public key for `submission`. `randomness` is 32
+	/// bytes the sandbox never receives; mixed with the submission, it is the
+	/// key-generation seed, and it is discarded with the signing key before
+	/// this returns. The same pair of inputs always gives the same public key.
+	/// The forger is given only [`Self::public_key`].
+	pub fn derive(submission: &[u8], randomness: &[u8; 32]) -> Self {
+		let mut seed = [0u8; 32];
+		let mut state = Shake256State::default();
+		shake256_absorb(&mut state, KEY_DOMAIN);
+		shake256_absorb(&mut state, &(submission.len() as u64).to_le_bytes());
+		shake256_absorb(&mut state, submission);
+		shake256_absorb(&mut state, randomness);
+		shake256_finalize(&mut state);
+		shake256_squeeze(&mut seed, &mut state);
+		let mut key_seed = SensitiveBytes32::new(&mut seed);
+		let keypair = Keypair::generate(&mut key_seed);
+		Self::from_public_key(keypair.public().to_bytes())
 	}
 
-	/// An instance for the given packed public key and message, with target
-	/// commitment `w1 = 0` (challenge `c̃ = H(μ ‖ w1Encode(0))`, empty hint).
-	/// Nothing here needs or exposes a secret.
-	pub fn from_public_key(pk: [u8; PK], message: Vec<u8>) -> Self {
-		let mu = message_representative(&pk, &message);
-		let challenge_seed = commitment_challenge(&mu, &Polyvec::<K>::default());
-		ForgeryInstance { pk, message, challenge_seed, hint: Polyvec::<K>::default() }
-	}
-
-	/// An instance with an arbitrary challenge and hint. Used by the tests to
-	/// reproduce a target drawn from a genuine signature.
-	pub fn with_target(
-		pk: [u8; PK],
-		message: Vec<u8>,
-		challenge_seed: [u8; CD],
-		hint: Polyvec<K>,
-	) -> Self {
-		ForgeryInstance { pk, message, challenge_seed, hint }
+	/// An instance for a packed public key the harness already derived. The
+	/// message is [`FORGERY_MESSAGE`].
+	pub fn from_public_key(pk: [u8; PK]) -> Self {
+		ForgeryInstance { pk, message: FORGERY_MESSAGE.to_vec() }
 	}
 
 	pub fn public_key(&self) -> &[u8; PK] {
@@ -263,17 +285,19 @@ impl ForgeryInstance {
 		&self.message
 	}
 
-	pub fn challenge_seed(&self) -> &[u8; CD] {
-		&self.challenge_seed
-	}
-
-	/// Judge a candidate `z`: reject it unless it satisfies the ML-DSA
-	/// verification predicate, otherwise score it.
+	/// Judge a candidate. The high-bits relation ranks it, whatever its length.
+	/// [`ForgeryScore::valid_signature`] additionally requires `‖z‖∞ < B`.
 	pub fn judge(&self, candidate: &Candidate) -> Result<ForgeryScore, ForgeryRejection> {
 		if candidate.coeffs.len() != Z_LEN {
 			return Err(ForgeryRejection::WrongLength {
 				len: candidate.coeffs.len(),
 				expected: Z_LEN,
+			});
+		}
+		if candidate.hint.len() != HINT_LEN {
+			return Err(ForgeryRejection::WrongLength {
+				len: candidate.hint.len(),
+				expected: HINT_LEN,
 			});
 		}
 
@@ -282,73 +306,26 @@ impl ForgeryInstance {
 		// not change the field element and must not change the norm.
 		let centered: Vec<i64> = candidate.coeffs.iter().map(|&x| center_mod_q(x)).collect();
 
-		if !self.predicate_holds(&centered) {
+		if self.public_key_is_degenerate() {
+			return Err(ForgeryRejection::DegeneratePublicKey);
+		}
+		if !self.predicate_holds(&centered, &candidate.challenge, &candidate.hint) {
 			return Err(ForgeryRejection::EquationUnsatisfied);
 		}
 		Ok(score_centered(&centered))
 	}
 
-	/// A particular solution `z` to `Az ≡ c·2^D·t1` (mod q), found by a
-	/// per-NTT-slot linear solve. It satisfies the predicate — the target high
-	/// bits are zero — so it is a *valid* forgery, but a free linear solution
-	/// is long: its coefficients fill `Z_q`, far over `B`. This is the easy
-	/// half of the problem, handed to contestants as a baseline; the track is
-	/// about shortening it. `None` if the public matrix is singular in some NTT
-	/// slot (an honest key never is).
-	pub fn particular_solution(&self) -> Option<Candidate> {
+	fn public_key_is_degenerate(&self) -> bool {
 		let mut rho = [0u8; params::SEEDBYTES];
 		let mut t1 = Polyvec::<K>::default();
 		packing::unpack_pk::<K, PK>(&mut rho, &mut t1, &self.pk);
-
-		let mut cp = Poly::default();
-		poly::challenge::<TAU, CD>(&mut cp, &self.challenge_seed);
-		poly::ntt(&mut cp);
-		for p in t1.vec.iter_mut() {
-			for c in p.coeffs_mut().iter_mut() {
-				*c <<= SHIFT_D;
-			}
-		}
-		polyvec::ntt::<K>(&mut t1);
-
-		let mut z_ntt = Polyvec::<L>::default();
-		for slot in 0..RING_DIM {
-			let rows: Vec<Vec<i64>> = (0..K)
-				.map(|i| {
-					(0..L)
-						.map(|j| {
-							let mut a_ij = Poly::default();
-							poly::uniform(&mut a_ij, &rho, ((i << 8) + j) as u16);
-							(a_ij.coeffs()[slot] as i64).rem_euclid(Q)
-						})
-						.collect()
-				})
-				.collect();
-			let rhs: Vec<i64> = (0..K)
-				.map(|i| (cp.coeffs()[slot] as i64 * t1.vec[i].coeffs()[slot] as i64).rem_euclid(Q))
-				.collect();
-			let solution = solve_mod_q(rows, rhs)?;
-			for (j, &value) in solution.iter().enumerate() {
-				z_ntt.vec[j].coeffs_mut()[slot] = value as i32;
-			}
-		}
-
-		let r_inv = mod_inverse_q(((1u64 << 32) % Q as u64) as i64);
-		let mut coeffs = Vec::with_capacity(Z_LEN);
-		for p in z_ntt.vec.iter_mut() {
-			poly::invntt_tomont(p);
-			for &c in p.coeffs() {
-				coeffs.push(center_mod_q(c as i64 * r_inv));
-			}
-		}
-		Some(Candidate::new(coeffs))
+		polyvec::t1_is_degenerate::<K, GAMMA2>(&t1)
 	}
 
-	/// The ML-DSA verification predicate for the signature `(c̃, z, hint)`,
-	/// with the strict norm check removed so an over-norm but
-	/// equation-satisfying `z` is scored rather than discarded. Replicates the
-	/// high-bits path of the stock verifier: `c̃ == H(μ ‖ w1Encode(UseHint(hint,
-	/// Az − c·2^D·t1)))`.
-	fn predicate_holds(&self, centered: &[i64]) -> bool {
+	/// The ML-DSA high-bits relation for `(challenge, z, hint)`, with the
+	/// strict norm check removed. Replicates the stock verifier's high-bits
+	/// path: `challenge == H(μ ‖ w1Encode(UseHint(hint, Az − c·2^D·t1)))`.
+	fn predicate_holds(&self, centered: &[i64], challenge: &[u8; CD], hint: &[u8]) -> bool {
 		let mut rho = [0u8; params::SEEDBYTES];
 		let mut t1 = Polyvec::<K>::default();
 		packing::unpack_pk::<K, PK>(&mut rho, &mut t1, &self.pk);
@@ -356,7 +333,7 @@ impl ForgeryInstance {
 		let mu = message_representative(&self.pk, &self.message);
 
 		let mut cp = Poly::default();
-		poly::challenge::<TAU, CD>(&mut cp, &self.challenge_seed);
+		poly::challenge::<TAU, CD>(&mut cp, challenge);
 
 		let mut z = Polyvec::<L>::default();
 		for j in 0..L {
@@ -387,11 +364,20 @@ impl ForgeryInstance {
 		polyvec::reduce::<K>(&mut w1);
 		polyvec::invntt_tomont::<K>(&mut w1);
 		polyvec::caddq::<K>(&mut w1);
-		polyvec::use_hint::<K, GAMMA2>(&mut w1, &self.hint);
+		polyvec::use_hint::<K, GAMMA2>(&mut w1, &hint_vector(hint));
 
-		let recomputed = commitment_challenge(&mu, &w1);
-		recomputed == self.challenge_seed
+		commitment_challenge(&mu, &w1) == *challenge
 	}
+}
+
+fn hint_vector(hint: &[u8]) -> Polyvec<K> {
+	let mut out = Polyvec::<K>::default();
+	for (poly, chunk) in out.vec.iter_mut().zip(hint.chunks(RING_DIM)) {
+		for (coeff, &bit) in poly.coeffs_mut().iter_mut().zip(chunk) {
+			*coeff = i32::from(bit);
+		}
+	}
+	out
 }
 
 /// `μ = CRH(H(pk) ‖ pure-domain-prefix ‖ m)`, as the stock verifier computes
@@ -446,47 +432,6 @@ fn center_mod_q(x: i64) -> i64 {
 	} else {
 		r
 	}
-}
-
-/// The inverse of `a` modulo the prime `q`, by the extended Euclidean
-/// algorithm. Panics if `a ≡ 0`.
-fn mod_inverse_q(a: i64) -> i64 {
-	let (mut t, mut new_t) = (0i64, 1i64);
-	let (mut r, mut new_r) = (Q, a.rem_euclid(Q));
-	while new_r != 0 {
-		let quotient = r / new_r;
-		(t, new_t) = (new_t, t - quotient * new_t);
-		(r, new_r) = (new_r, r - quotient * new_r);
-	}
-	assert_eq!(r, 1, "not invertible modulo q");
-	t.rem_euclid(Q)
-}
-
-/// Solve the square system `rows · x = rhs` modulo the prime `q` by Gaussian
-/// elimination, returning `None` if the matrix is singular.
-fn solve_mod_q(mut rows: Vec<Vec<i64>>, mut rhs: Vec<i64>) -> Option<Vec<i64>> {
-	let n = rhs.len();
-	for col in 0..n {
-		let pivot = (col..n).find(|&r| rows[r][col].rem_euclid(Q) != 0)?;
-		rows.swap(col, pivot);
-		rhs.swap(col, pivot);
-		let inv = mod_inverse_q(rows[col][col]);
-		rows[col].iter_mut().for_each(|v| *v = *v * inv % Q);
-		rhs[col] = rhs[col] * inv % Q;
-		let pivot_row = rows[col].clone();
-		let pivot_rhs = rhs[col];
-		for (r, row) in rows.iter_mut().enumerate() {
-			if r == col {
-				continue;
-			}
-			let factor = row[col].rem_euclid(Q);
-			for (value, pivot_value) in row.iter_mut().zip(&pivot_row) {
-				*value = (*value - factor * pivot_value).rem_euclid(Q);
-			}
-			rhs[r] = (rhs[r] - factor * pivot_rhs).rem_euclid(Q);
-		}
-	}
-	Some(rhs)
 }
 
 /// A forgery algorithm. Contestants supply their own; the host times one and
@@ -634,9 +579,16 @@ mod tests {
 		ml_dsa_44::Keypair, packing, poly, polyvec, SensitiveBytes32,
 	};
 
-	/// Unpack a genuine signature into its challenge seed, response `z` and
-	/// hint, as the forgery instance's target.
-	fn unpack_signature(sig: &[u8; p44::SIGNBYTES]) -> ([u8; CD], Candidate, Polyvec<K>) {
+	fn instance(submission: &[u8]) -> ForgeryInstance {
+		ForgeryInstance::derive(submission, &[4u8; 32])
+	}
+
+	fn candidate(coeffs: Vec<i64>, challenge: [u8; CD]) -> Candidate {
+		Candidate::new(coeffs, challenge, vec![0; HINT_LEN])
+	}
+
+	/// Unpack a genuine signature into the candidate the judge scores.
+	fn candidate_from_signature(sig: &[u8; p44::SIGNBYTES]) -> Candidate {
 		let mut challenge = [0u8; CD];
 		let mut z = Polyvec::<L>::default();
 		let mut hint = Polyvec::<K>::default();
@@ -650,25 +602,26 @@ mod tests {
 			{ p44::SIGNBYTES },
 		>(&mut challenge, &mut z, &mut hint, sig));
 		let coeffs = z.vec.iter().flat_map(|p| p.coeffs().iter().map(|&c| c as i64)).collect();
-		(challenge, Candidate::new(coeffs), hint)
+		let mut hint_bytes = vec![0u8; HINT_LEN];
+		for (poly_index, poly) in hint.vec.iter().enumerate() {
+			for (coeff_index, &bit) in poly.coeffs().iter().enumerate() {
+				hint_bytes[poly_index * RING_DIM + coeff_index] = bit as u8;
+			}
+		}
+		Candidate::new(coeffs, challenge, hint_bytes)
 	}
 
 	#[test]
 	fn judge_agrees_with_stock_verifier_on_a_real_signature() {
 		let mut entropy = [7u8; 32];
 		let keypair = Keypair::generate(&mut SensitiveBytes32::new(&mut entropy));
-		let message = b"a genuine message";
-		let signature = keypair.sign(message, None, None).unwrap();
-		assert!(keypair.public().verify(message, &signature, None));
+		let signature = keypair.sign(FORGERY_MESSAGE, None, None).unwrap();
+		assert!(keypair.public().verify(FORGERY_MESSAGE, &signature, None));
 
-		let (challenge, z, hint) = unpack_signature(&signature);
-		let instance = ForgeryInstance::with_target(
-			keypair.public().to_bytes(),
-			message.to_vec(),
-			challenge,
-			hint,
-		);
-		let score = instance.judge(&z).expect("real signature satisfies the predicate");
+		let instance = ForgeryInstance::from_public_key(keypair.public().to_bytes());
+		let score = instance
+			.judge(&candidate_from_signature(&signature))
+			.expect("a real signature satisfies the high-bits relation");
 		assert_eq!(score.excess_inf, 0);
 		assert_eq!(score.excess_l1, 0);
 		assert_eq!(score.over_count, 0);
@@ -677,30 +630,78 @@ mod tests {
 	}
 
 	#[test]
-	fn fixed_instance_rejects_the_zero_vector_and_noise() {
-		let instance = ForgeryInstance::fixed();
-		assert_eq!(instance.judge(&Candidate::zeros()), Err(ForgeryRejection::EquationUnsatisfied),);
-		let noise = Candidate::new((0..Z_LEN).map(|i| (i as i64 * 1009) % B).collect());
+	fn the_derived_key_follows_the_submission_and_is_not_degenerate() {
+		let key = ForgeryInstance::derive(b"submission-a", &[9u8; 32]);
+		let again = ForgeryInstance::derive(b"submission-a", &[9u8; 32]);
+		assert_eq!(key.public_key(), again.public_key());
+		assert_ne!(
+			key.public_key(),
+			ForgeryInstance::derive(b"submission-b", &[9u8; 32]).public_key()
+		);
+		assert_ne!(
+			key.public_key(),
+			ForgeryInstance::derive(b"submission-a", &[8u8; 32]).public_key()
+		);
+		assert!(!key.public_key_is_degenerate());
+		assert_eq!(key.message(), FORGERY_MESSAGE);
+		assert_eq!(key.public_key().len(), PUBLIC_KEY_BYTES);
+	}
+
+	#[test]
+	fn a_derived_instance_rejects_the_zero_vector_and_noise() {
+		let instance = instance(b"noise");
+		assert_eq!(instance.judge(&Candidate::zeros()), Err(ForgeryRejection::EquationUnsatisfied));
+		let noise = candidate((0..Z_LEN).map(|i| (i as i64 * 1009) % B).collect(), [2u8; CD]);
 		assert_eq!(instance.judge(&noise), Err(ForgeryRejection::EquationUnsatisfied));
 	}
 
 	#[test]
 	fn wrong_length_is_rejected() {
-		let instance = ForgeryInstance::fixed();
-		let short = Candidate::new(vec![0; Z_LEN - 1]);
+		let instance = instance(b"length");
+		let short = candidate(vec![0; Z_LEN - 1], [0; CD]);
 		assert_eq!(
 			instance.judge(&short),
 			Err(ForgeryRejection::WrongLength { len: Z_LEN - 1, expected: Z_LEN }),
 		);
 	}
 
-	#[test]
-	fn fixed_instance_key_is_not_degenerate() {
-		let instance = ForgeryInstance::fixed();
-		let mut rho = [0u8; params::SEEDBYTES];
-		let mut t1 = Polyvec::<K>::default();
-		packing::unpack_pk::<K, PK>(&mut rho, &mut t1, instance.public_key());
-		assert!(!polyvec::t1_is_degenerate::<K, GAMMA2>(&t1));
+	/// The inverse of `a` modulo the prime `q`. Panics if `a ≡ 0`.
+	fn mod_inverse_q(a: i64) -> i64 {
+		let (mut t, mut new_t) = (0i64, 1i64);
+		let (mut r, mut new_r) = (Q, a.rem_euclid(Q));
+		while new_r != 0 {
+			let quotient = r / new_r;
+			(t, new_t) = (new_t, t - quotient * new_t);
+			(r, new_r) = (new_r, r - quotient * new_r);
+		}
+		assert_eq!(r, 1, "not invertible modulo q");
+		t.rem_euclid(Q)
+	}
+
+	/// Solve `rows · x = rhs` modulo `q`, or `None` if the matrix is singular.
+	fn solve_mod_q(mut rows: Vec<Vec<i64>>, mut rhs: Vec<i64>) -> Option<Vec<i64>> {
+		let n = rhs.len();
+		for col in 0..n {
+			let pivot = (col..n).find(|&r| rows[r][col].rem_euclid(Q) != 0)?;
+			rows.swap(col, pivot);
+			rhs.swap(col, pivot);
+			let inv = mod_inverse_q(rows[col][col]);
+			rows[col].iter_mut().for_each(|v| *v = *v * inv % Q);
+			rhs[col] = rhs[col] * inv % Q;
+			let pivot_row = rows[col].clone();
+			let pivot_rhs = rhs[col];
+			for (r, row) in rows.iter_mut().enumerate() {
+				if r == col {
+					continue;
+				}
+				let factor = row[col].rem_euclid(Q);
+				for (value, pivot_value) in row.iter_mut().zip(&pivot_row) {
+					*value = (*value - factor * pivot_value).rem_euclid(Q);
+				}
+				rhs[r] = (rhs[r] - factor * pivot_rhs).rem_euclid(Q);
+			}
+		}
+		Some(rhs)
 	}
 
 	/// Independent schoolbook recomputation of `A·z − c·2^D·t1` over
@@ -711,7 +712,7 @@ mod tests {
 		let mut t1 = Polyvec::<K>::default();
 		packing::unpack_pk::<K, PK>(&mut rho, &mut t1, instance.public_key());
 		let mut cp = Poly::default();
-		poly::challenge::<TAU, CD>(&mut cp, instance.challenge_seed());
+		poly::challenge::<TAU, CD>(&mut cp, &candidate.challenge);
 
 		let r_inv = mod_inverse_q(((1u64 << 32) % Q as u64) as i64);
 		let coeff_matrix = |i: usize, j: usize| -> Vec<i64> {
@@ -760,19 +761,75 @@ mod tests {
 		true
 	}
 
+	/// One long `z` for the candidate's own challenge, used only to check that
+	/// the judge scores a relation it did not choose. Not a forger.
+	fn long_witness(instance: &ForgeryInstance) -> Candidate {
+		let mu = message_representative(instance.public_key(), instance.message());
+		let challenge = commitment_challenge(&mu, &Polyvec::<K>::default());
+		let mut rho = [0u8; params::SEEDBYTES];
+		let mut t1 = Polyvec::<K>::default();
+		packing::unpack_pk::<K, PK>(&mut rho, &mut t1, instance.public_key());
+		let mut cp = Poly::default();
+		poly::challenge::<TAU, CD>(&mut cp, &challenge);
+		poly::ntt(&mut cp);
+		for p in t1.vec.iter_mut() {
+			for c in p.coeffs_mut().iter_mut() {
+				*c <<= SHIFT_D;
+			}
+		}
+		polyvec::ntt::<K>(&mut t1);
+
+		let mut z_ntt = Polyvec::<L>::default();
+		for slot in 0..RING_DIM {
+			let rows: Vec<Vec<i64>> = (0..K)
+				.map(|i| {
+					(0..L)
+						.map(|j| {
+							let mut a_ij = Poly::default();
+							poly::uniform(&mut a_ij, &rho, ((i << 8) + j) as u16);
+							(a_ij.coeffs()[slot] as i64).rem_euclid(Q)
+						})
+						.collect()
+				})
+				.collect();
+			let rhs: Vec<i64> = (0..K)
+				.map(|i| (cp.coeffs()[slot] as i64 * t1.vec[i].coeffs()[slot] as i64).rem_euclid(Q))
+				.collect();
+			let solution = solve_mod_q(rows, rhs).expect("an honest matrix is invertible");
+			for (j, &value) in solution.iter().enumerate() {
+				z_ntt.vec[j].coeffs_mut()[slot] = value as i32;
+			}
+		}
+		let r_inv = mod_inverse_q(((1u64 << 32) % Q as u64) as i64);
+		let mut coeffs = Vec::with_capacity(Z_LEN);
+		for p in z_ntt.vec.iter_mut() {
+			poly::invntt_tomont(p);
+			for &c in p.coeffs() {
+				coeffs.push(center_mod_q(c as i64 * r_inv));
+			}
+		}
+		candidate(coeffs, challenge)
+	}
+
 	#[test]
-	fn particular_solution_is_a_valid_but_over_norm_forgery() {
-		let instance = ForgeryInstance::fixed();
-		let witness = instance.particular_solution().expect("honest key is non-singular");
+	fn a_long_candidate_that_meets_the_relation_is_scored() {
+		let instance = instance(b"long");
+		let witness = long_witness(&instance);
 		assert!(equation_residual_is_zero(&instance, &witness));
-		let score = instance
-			.judge(&witness)
-			.expect("the particular solution satisfies the predicate");
-		assert!(score.max_abs > B, "a free linear solve is long: {}", score.max_abs);
+		let score = instance.judge(&witness).expect("the relation holds, so the length is a score");
+		assert!(score.max_abs > B, "this witness is longer than B: {}", score.max_abs);
 		assert!(score.excess_inf > 0);
 		assert_eq!(score.excess_inf, score.max_abs - B);
-		assert!(!score.valid_signature);
+		assert!(!score.valid_signature, "zero excess is not this score, and neither is a long z");
 		assert!(score.over_count > 0);
+
+		let mut other_challenge = witness.clone();
+		other_challenge.challenge[0] ^= 1;
+		assert_eq!(
+			instance.judge(&other_challenge),
+			Err(ForgeryRejection::EquationUnsatisfied),
+			"the harness does not substitute its own challenge"
+		);
 	}
 
 	#[test]
@@ -798,7 +855,10 @@ mod tests {
 
 	#[test]
 	fn candidate_binary_round_trip() {
-		let candidate = Candidate::new((0..Z_LEN).map(|i| i as i64 - 500).collect());
+		let mut hint = vec![0u8; HINT_LEN];
+		hint[3] = 1;
+		let candidate =
+			Candidate::new((0..Z_LEN).map(|i| i as i64 - 500).collect(), [9u8; CD], hint);
 		let mut bytes = Vec::new();
 		candidate.write_binary(&mut bytes).unwrap();
 		assert!(bytes.len() <= Candidate::max_binary_len(Z_LEN));

@@ -5,11 +5,11 @@
 //! code therefore never shares a process with the candidate stream the trusted
 //! sink reads: those frames are written by the host alone.
 //!
-//! The host sends the candidate length once, then one request per step: the
-//! step index and the clock as the driver sees it. The worker answers with its
-//! name, then with each step's outcome and the whole candidate `z`, framed as
-//! in [`crate::stream`]. The requests end when the run does, which is how a
-//! step still in progress learns that it was cancelled.
+//! The host sends the candidate length and the derived public key once. The
+//! worker builds the forger from that public key, answers with its name, then
+//! answers each step with its outcome and the whole candidate, framed as in
+//! [`crate::stream`]. The requests end when the run does, which is how a step
+//! still in progress learns that it was cancelled.
 
 use std::{
 	io::{self, BufReader, Read, Write},
@@ -24,7 +24,7 @@ use std::{
 };
 
 use qp_rusty_crystals_lattice_attack::{
-	forgery::{Candidate, Forger},
+	forgery::{Candidate, Forger, ForgeryInstance, PUBLIC_KEY_BYTES},
 	Step, StepContext,
 };
 
@@ -44,21 +44,26 @@ struct Request {
 	soft_margin: Duration,
 }
 
-/// The worker's side: answers the host's `requests` on `responses` until the
-/// requests end or the forger is done. The requests are read on their own
-/// thread, so a step in progress when they end sees `ctx.cancelled()` turn
-/// true. The starting candidate is the all-zero vector, as on the host.
-pub fn serve_forger(
-	mut forger: impl Forger,
+/// The worker's side: builds `forger` from the public key the host sends, then
+/// answers on `responses` until the requests end or the forger is done. The
+/// requests are read on their own thread, so a step in progress when they end
+/// sees `ctx.cancelled()` turn true. The starting candidate is the all-zero
+/// vector, as on the host.
+pub fn serve_forger<F: Forger>(
+	make: impl FnOnce(&ForgeryInstance) -> F,
 	requests: impl Read + Send + 'static,
 	mut responses: impl Write,
 ) -> io::Result<()> {
 	let mut requests = BufReader::new(requests);
 	let len = read_u32(&mut requests)? as usize;
+	let mut public_key = [0u8; PUBLIC_KEY_BYTES];
+	requests.read_exact(&mut public_key)?;
 	let mut candidate = Candidate::zeros();
 	if candidate.coeffs.len() != len {
 		return Err(invalid(format!("host asked for {len} coefficients")));
 	}
+	let instance = ForgeryInstance::from_public_key(public_key);
+	let mut forger = make(&instance);
 	let name = forger.name();
 	responses.write_all(&(name.len() as u32).to_le_bytes())?;
 	responses.write_all(name.as_bytes())?;
@@ -109,8 +114,9 @@ pub struct RemoteForger {
 }
 
 impl RemoteForger {
-	/// Tells the worker the candidate length and waits for its name, until
-	/// `deadline` at the latest. The worker builds the contestant's forger and
+	/// Tells the worker the candidate length and the derived public key, then
+	/// waits for its name until `deadline` at the latest. The worker builds the
+	/// contestant's forger from that public key and
 	/// asks its name before it answers, so a submission that wedges while
 	/// constructing itself is caught here, under the run's deadline rather
 	/// than hanging the host; one that has not introduced itself by then has
@@ -120,10 +126,12 @@ impl RemoteForger {
 		requests: impl Write + Send + 'static,
 		responses: impl Read + Send + 'static,
 		len: usize,
+		public_key: &[u8; PUBLIC_KEY_BYTES],
 		deadline: Instant,
 	) -> io::Result<Self> {
 		let mut requests: Box<dyn Write + Send> = Box::new(requests);
 		requests.write_all(&(len as u32).to_le_bytes())?;
+		requests.write_all(public_key)?;
 		requests.flush()?;
 		let (introduced, introduction) = mpsc::channel();
 		thread::spawn(move || {

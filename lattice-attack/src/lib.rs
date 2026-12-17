@@ -17,9 +17,9 @@
 //! - [`harness`] defines the [`Reducer`] trait contestants implement, runs one under a wall-clock
 //!   budget, and produces a [`Report`].
 //! - [`reducers`] holds the reference implementations (LLL, progressive BKZ).
-//! - [`forgery`] is the independent signature-forgery track: a fixed ML-DSA-44 key and message, a
-//!   candidate response vector `z`, and a judge that scores how far `z` exceeds the acceptance
-//!   bound `B = γ₁ − β`.
+//! - [`forgery`] is the independent signature-forgery track: a public key derived per submission,
+//!   the fixed message, a candidate `(z, challenge, hint)`, and a judge that scores how far `z`
+//!   exceeds the acceptance bound `B = γ₁ − β`.
 
 pub mod basis;
 pub mod blocksize;
@@ -34,7 +34,7 @@ pub mod verify;
 pub use basis::Basis;
 pub use forgery::{
 	drive_forger, Candidate, Forger, ForgeryInstance, ForgeryRejection, ForgeryScore, B,
-	FORGERY_MESSAGE, FORGERY_PUBLIC_KEY, Z_LEN,
+	FORGERY_MESSAGE, PUBLIC_KEY_BYTES, Z_LEN,
 };
 pub use gso::Profile;
 pub use harness::{run, Budget, Observer, Reducer, Report, Step, StepContext, Termination};

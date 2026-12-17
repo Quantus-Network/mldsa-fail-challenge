@@ -6,7 +6,7 @@ use std::{
 	io::{self, Read},
 	sync::{
 		atomic::{AtomicBool, Ordering},
-		mpsc, Arc,
+		mpsc, Arc, Mutex,
 	},
 	thread::{self, JoinHandle},
 	time::{Duration, Instant},
@@ -14,7 +14,7 @@ use std::{
 
 use qp_rusty_crystals_lattice_attack::{
 	drive_forger,
-	forgery::{Candidate, Forger, Z_LEN},
+	forgery::{Candidate, Forger, ForgeryInstance, PUBLIC_KEY_BYTES, Z_LEN},
 	harness::Budget,
 	Step, StepContext, Termination,
 };
@@ -26,13 +26,19 @@ fn budget(ms: u64) -> Budget {
 	b
 }
 
+fn public_key() -> [u8; PUBLIC_KEY_BYTES] {
+	[7u8; PUBLIC_KEY_BYTES]
+}
+
 /// Serves `forger` on a thread and connects a host to it.
 fn connected(forger: impl Forger + 'static) -> (RemoteForger, JoinHandle<io::Result<()>>) {
 	let (host_reads, worker_writes) = io::pipe().unwrap();
 	let (worker_reads, host_writes) = io::pipe().unwrap();
-	let served = thread::spawn(move || serve_forger(forger, worker_reads, worker_writes));
+	let served =
+		thread::spawn(move || serve_forger(|_instance| forger, worker_reads, worker_writes));
 	let deadline = Instant::now() + Duration::from_secs(5);
-	let remote = RemoteForger::connect(host_writes, host_reads, Z_LEN, deadline).unwrap();
+	let remote =
+		RemoteForger::connect(host_writes, host_reads, Z_LEN, &public_key(), deadline).unwrap();
 	(remote, served)
 }
 
@@ -174,16 +180,45 @@ fn a_worker_that_never_introduces_itself_is_given_up_at_the_deadline() {
 	let (host_reads, worker_writes) = io::pipe().unwrap();
 	let (mut worker_reads, host_writes) = io::pipe().unwrap();
 	let stalled = thread::spawn(move || {
-		let mut bytes = [0u8; 4];
-		worker_reads.read_exact(&mut bytes).unwrap();
-		// Holds its pipes without answering, until the host goes away.
-		let _ = worker_reads.read_exact(&mut bytes);
+		let mut setup = vec![0u8; 4 + PUBLIC_KEY_BYTES];
+		worker_reads.read_exact(&mut setup).unwrap();
+		// Holds the reply pipe without answering. The extra byte arrives only
+		// when the host gives up and drops its request pipe.
+		let _ = worker_reads.read_exact(&mut [0u8; 1]);
 		drop(worker_writes);
 	});
 	let t = Instant::now();
 	let deadline = Instant::now() + Duration::from_millis(100);
-	let err = RemoteForger::connect(host_writes, host_reads, Z_LEN, deadline).err().unwrap();
+	let err = RemoteForger::connect(host_writes, host_reads, Z_LEN, &public_key(), deadline)
+		.err()
+		.unwrap();
 	assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
 	assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 	stalled.join().unwrap();
+}
+
+/// The public key is an argument of the forger, not something it chooses.
+#[test]
+fn the_forger_is_built_with_the_public_key_the_host_sends() {
+	let pk = public_key();
+	let (host_reads, worker_writes) = io::pipe().unwrap();
+	let (worker_reads, host_writes) = io::pipe().unwrap();
+	let seen = Arc::new(Mutex::new([0u8; PUBLIC_KEY_BYTES]));
+	let recorded = seen.clone();
+	let served = thread::spawn(move || {
+		serve_forger(
+			move |instance| {
+				*recorded.lock().unwrap() = *instance.public_key();
+				Fill(1)
+			},
+			worker_reads,
+			worker_writes,
+		)
+	});
+	let deadline = Instant::now() + Duration::from_secs(5);
+	let remote = RemoteForger::connect(host_writes, host_reads, Z_LEN, &pk, deadline).unwrap();
+	assert_eq!(*seen.lock().unwrap(), pk);
+	assert_eq!(ForgeryInstance::from_public_key(pk).public_key(), &*seen.lock().unwrap());
+	drop(remote);
+	served.join().unwrap().unwrap();
 }

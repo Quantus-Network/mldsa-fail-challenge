@@ -23,7 +23,7 @@ use std::{
 };
 
 use qp_rusty_crystals_lattice_attack::{
-	forgery::{Candidate, ForgeryInstance, B, FORGERY_MESSAGE, Z_LEN},
+	forgery::{Candidate, ForgeryInstance, B, FORGERY_MESSAGE, PUBLIC_KEY_BYTES, Z_LEN},
 	verify::verify,
 	Basis,
 };
@@ -39,7 +39,7 @@ const USAGE: &str = "usage:
   runner sink         --seed HEX --secs S --basis OUT --meta OUT.json [--n N --m M]
   runner verify       --seed HEX --basis FILE --score OUT [--n N --m M]
   runner forge-sink   --secs S --z OUT --meta OUT.json
-  runner forge-verify --z FILE --score OUT";
+  runner forge-verify --public-key FILE --z FILE --score OUT";
 
 fn main() -> ExitCode {
 	let launched = Instant::now();
@@ -246,18 +246,24 @@ fn forge_sink(flags: &Flags, launched: Instant) -> Result<ExitCode, String> {
 	})
 }
 
-/// Judges the candidate in `--z` against the fixed forgery instance and writes
-/// the score to `--score`. Exits 1 unless `z` satisfies the ML-DSA
-/// verification predicate; a valid signature additionally needs
-/// `valid_signature` (the strict `‖z‖∞ < B` check).
+/// Judges the candidate in `--z` against the public key in `--public-key` and
+/// the fixed message, and writes the score to `--score`. Exits 1 unless `z`
+/// satisfies the ML-DSA high-bits relation; a valid signature additionally
+/// needs `valid_signature` (the strict `‖z‖∞ < B` check).
 fn forge_verify(flags: &Flags) -> Result<ExitCode, String> {
 	let z_path = flags.required("z")?;
+	let public_key_path = flags.required("public-key")?;
 	let score_path = Path::new(flags.required("score")?);
 	let bytes = fs::read(z_path).map_err(|e| format!("{z_path}: {e}"))?;
 	let candidate =
 		Candidate::read_binary(bytes.as_slice(), Z_LEN).map_err(|e| format!("{z_path}: {e}"))?;
+	let public_key = fs::read(public_key_path).map_err(|e| format!("{public_key_path}: {e}"))?;
+	let public_key: [u8; PUBLIC_KEY_BYTES] = public_key
+		.as_slice()
+		.try_into()
+		.map_err(|_| format!("{public_key_path}: expected {PUBLIC_KEY_BYTES} bytes"))?;
 
-	let instance = ForgeryInstance::fixed();
+	let instance = ForgeryInstance::from_public_key(public_key);
 	let outcome = instance.judge(&candidate);
 	let mut score = serde_json::Map::new();
 	score.insert("track".into(), "forgery".into());

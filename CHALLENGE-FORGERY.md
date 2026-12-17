@@ -1,67 +1,59 @@
 # The mldsa.fail forgery track
 
-Forge a signature for a fixed ML-DSA-44 public key and message: find a short
-response vector `z` that passes the real verification check. This is a second,
-independent track. It does **not** change the key-recovery benchmark in
-[`CHALLENGE.md`](CHALLENGE.md); the instance, the success condition and the
-score are all different.
+Forge an ML-DSA-44 signature for a public key the harness derives from your
+submission, and for one fixed message. This is a second, independent track. It
+does **not** change the key-recovery benchmark in [`CHALLENGE.md`](CHALLENGE.md).
 
-Finding *some* `z` that satisfies the verification equation is easy linear
-algebra over `Z_q`. The hard part, and the whole score, is making `z` short in
-the infinity norm.
+You submit code. The harness chooses the public key `(A, t)` and passes it in.
+You do not choose that key, and you do not receive the seed or the signing key,
+so you cannot sign with it. The message is a published constant. Nothing else
+is fixed: not a commitment, not the high bits `w1`, and not the challenge. Your
+code may produce its candidate by any method.
 
 ## The instance
 
-One fixed ML-DSA-44 public key `(A, t1)` and one fixed message, the same for
-every contestant and every run — no per-run drand lattice. The public key is the
-packed bytes committed at
-[`lattice-attack/src/forgery_public_key.bin`](lattice-attack/src/forgery_public_key.bin).
-Only the public key is published: it was generated from one-shot OS randomness
-and the secret key was discarded, so **no seed recovers the signing key** — a
-genuine signature is exactly the forgery the track asks for.
+The message is the same for every submission and every run:
 
 | | value |
 | --- | --- |
 | Message (ASCII) | `mldsa.fail/forgery-track/message/v1` |
 | Message (hex) | `6d6c6473612e6661696c2f666f72676572792d747261636b2f6d6573736167652f7631` |
-| Public-key SHAKE256 | `ad7eb3c3b3fc05ebeec1d947803ba145b24d9aa1f0082523147227af1a9a009f` |
-| Challenge `c̃` (hex) | `224fb2eedec7499b1f03b6c441e31c1fd1b4f8274043e326c9602d25d0149cda` |
 
-You get the instance in code without recomputing it:
+The public key is not. The trusted host derives an ML-DSA-44 keypair from your
+submission's identity mixed with 32 random bytes that stay in the trusted job,
+discards the seed and the signing key, and gives your forger only the packed
+public key. A run writes that public key beside the score. Locally, `forge`
+does the same and records it at `--public-key`.
 
 ```rust
-use qp_rusty_crystals_lattice_attack::forgery::ForgeryInstance;
-let instance = ForgeryInstance::fixed();
-instance.public_key();     // &[u8; 1312], the packed ML-DSA-44 public key
-instance.message();        // the message bytes
-instance.challenge_seed(); // c̃, the fixed challenge
+pub fn forger(instance: &ForgeryInstance) -> impl Forger
 ```
 
-The target commitment is fixed to `w1 = 0`, so the challenge is the publicly
-computable `c̃ = H(μ ‖ w1Encode(0))` with `μ = CRH(H(pk) ‖ 0 ‖ 0 ‖ m)` and the
-hint empty. A valid `z` is one for which the stock ML-DSA verifier accepts the
-signature `(c̃, z, ∅)`.
+`instance.public_key()` is the 1312-byte packed key. `instance.message()` is the
+message above. There is no challenge on the instance.
 
 ## What contestant code returns
 
-A candidate `z`: the `l·N = 4·256 = 1024` integer coefficients of the ML-DSA
-response vector, as a
-[`Candidate`](lattice-attack/src/forgery.rs). The coefficients are read modulo
-`q = 8380417` at their centered representative, so adding `q` to any coefficient
-changes nothing.
+A [`Candidate`](lattice-attack/src/forgery.rs): the response `z` (`l·N = 4·256 =
+1024` integer coefficients), the challenge, and the hint. The coefficients are
+read modulo `q = 8380417` at their centered representative, so adding `q` to a
+coefficient changes nothing. The harness does not replace the challenge or the
+hint you put there.
 
 ## Validity
 
-A `z` is judged by the **real ML-DSA high-bits predicate**, the same check the
-verifier already uses:
+Ranking uses the ML-DSA high-bits relation, with the infinity-norm bound taken
+out. The challenge and hint are the ones in your candidate:
 
 ```
-c̃ == H(μ ‖ w1Encode( UseHint(∅, A·z − c·2^D·t1) ))
+challenge == H(μ ‖ w1Encode( UseHint(hint, A·z − c·2^D·t1) ))
 ```
 
-A pure norm minimisation that ignores this equation is invalid. The zero vector
-fails it, so **the zero vector never scores**. A `z` that fails the predicate is
-a failed run, not a ranked score.
+A candidate that meets this relation receives a finite score even when `z` is
+longer than the acceptance bound. A pure norm minimisation that misses the
+relation does not. The zero vector misses it, so **the zero vector never
+scores**. A candidate that fails the relation is a failed run, not a ranked
+score.
 
 ## The score
 
@@ -106,23 +98,24 @@ thing judged: nothing in your sandbox holds that stream. Return when
    crate that exports one function:
 
    ```rust
-   pub fn forger() -> impl qp_rusty_crystals_lattice_attack::forgery::Forger
+   pub fn forger(
+       instance: &qp_rusty_crystals_lattice_attack::forgery::ForgeryInstance,
+   ) -> impl qp_rusty_crystals_lattice_attack::forgery::Forger
    ```
 
    `Forger::step` is called repeatedly with the current `&mut Candidate`,
-   starting from the all-zero vector, until the budget is spent; see
+   starting from the all-zero candidate, until the budget is spent; see
    [`lattice-attack/src/forgery.rs`](lattice-attack/src/forgery.rs). Use as many
    threads as you like, and print to standard error only: standard output is the
-   pipe to the host. The reference forger returns `ForgeryInstance::fixed()
-   .particular_solution()` — the free linear solution, a valid forgery whose
-   coefficients fill `Z_q`, far over `B`. Shortening it is the challenge.
+   pipe to the host. The starter forger leaves the candidate untouched, which
+   does not score. Replacing that is the submission.
 
    To try it locally and judge the result:
 
    ```
    cargo build --release -p forge-worker --features submission
-   cargo run --release -p forge -- --secs 60 --z z.bin
-   cargo run --release -p runner -- forge-verify --z z.bin --score score.json
+   cargo run --release -p forge -- --secs 60 --z z.bin --public-key pk.bin
+   cargo run --release -p runner -- forge-verify --public-key pk.bin --z z.bin --score score.json
    ```
 
    Only that `forge-worker` build compiles your crate: the workspace's own
@@ -140,8 +133,9 @@ thing judged: nothing in your sandbox holds that stream. Return when
    therefore `main`'s, whatever your branch is based on. A head that changes
    anything else, holds a symlink or submodule under `forgery-submission/`, or
    alters `forgery-submission/Cargo.toml` is refused before anything is built.
-   The result — the score, `z.bin` and the replayed commit's hash — is posted
-   as a run artifact.
+   The result — the score, the derived public key, `z.bin` and the replayed
+   commit's hash — is posted as a run artifact. The randomness that went into
+   the key is not.
 
 ## Dependencies and sandbox
 
