@@ -8,8 +8,10 @@
 //! bits `w1`, or the challenge: a candidate carries its own response `z`,
 //! challenge and hint, and may arrive at them by any method. The judge ranks
 //! `z` when it satisfies the ML-DSA high-bits relation, with the infinity-norm
-//! bound taken out. A longer `z` still receives a finite score; one that fails
-//! the relation does not.
+//! bound taken out. The hint still has to be a real ML-DSA hint: each entry
+//! `0` or `1`, and at most `ω` ones. A longer `z` still receives a finite
+//! score; one that fails the relation, or whose hint is over that weight, does
+//! not.
 //!
 //! ## Score
 //!
@@ -70,6 +72,9 @@ const PK: usize = p44::PUBLICKEYBYTES;
 const RING_DIM: usize = params::N as usize;
 const SHIFT_D: u32 = params::D as u32;
 const HINT_LEN: usize = K * RING_DIM;
+/// ML-DSA-44 `ω`. A signature hint has at most this many ones. The ranking
+/// drops the infinity-norm bound and keeps this one.
+const OMEGA: usize = p44::OMEGA;
 
 /// Domain separating the per-submission public key from every other SHAKE256
 /// this repository derives.
@@ -210,6 +215,11 @@ pub enum ForgeryRejection {
 	/// The derived public key is one the ML-DSA verifier rejects before the
 	/// high-bits relation. Honest derivation does not produce one.
 	DegeneratePublicKey,
+	/// A hint byte was not `0` or `1`.
+	HintByte { value: u8 },
+	/// More than `ω` hint coefficients are `1`. The norm bound is not this
+	/// check: a relation-satisfying `z` with a heavier hint is not scored.
+	HintWeight { ones: usize, limit: usize },
 }
 
 impl fmt::Display for ForgeryRejection {
@@ -220,6 +230,9 @@ impl fmt::Display for ForgeryRejection {
 			ForgeryRejection::EquationUnsatisfied =>
 				write!(f, "z does not satisfy the ML-DSA high-bits relation"),
 			ForgeryRejection::DegeneratePublicKey => write!(f, "the public key is degenerate"),
+			ForgeryRejection::HintByte { value } => write!(f, "a hint byte is {value}, not 0 or 1"),
+			ForgeryRejection::HintWeight { ones, limit } =>
+				write!(f, "the hint has {ones} ones, and ML-DSA-44 allows {limit}"),
 		}
 	}
 }
@@ -285,7 +298,8 @@ impl ForgeryInstance {
 		&self.message
 	}
 
-	/// Judge a candidate. The high-bits relation ranks it, whatever its length.
+	/// Judge a candidate. The high-bits relation ranks it, whatever its length,
+	/// provided the hint is binary and has at most `ω` ones.
 	/// [`ForgeryScore::valid_signature`] additionally requires `‖z‖∞ < B`.
 	pub fn judge(&self, candidate: &Candidate) -> Result<ForgeryScore, ForgeryRejection> {
 		if candidate.coeffs.len() != Z_LEN {
@@ -300,6 +314,7 @@ impl ForgeryInstance {
 				expected: HINT_LEN,
 			});
 		}
+		hint_weight(&candidate.hint)?;
 
 		// The infinity norm is taken on the centered representative modulo q,
 		// the canonical ML-DSA interpretation; adding q to a coefficient does
@@ -368,6 +383,22 @@ impl ForgeryInstance {
 
 		commitment_challenge(&mu, &w1) == *challenge
 	}
+}
+
+/// `Ok(ones)` when every byte is `0` or `1` and at most [`OMEGA`] are `1`.
+fn hint_weight(hint: &[u8]) -> Result<usize, ForgeryRejection> {
+	let mut ones = 0usize;
+	for &bit in hint {
+		match bit {
+			0 => {},
+			1 => ones += 1,
+			value => return Err(ForgeryRejection::HintByte { value }),
+		}
+	}
+	if ones > OMEGA {
+		return Err(ForgeryRejection::HintWeight { ones, limit: OMEGA });
+	}
+	Ok(ones)
 }
 
 fn hint_vector(hint: &[u8]) -> Polyvec<K> {
@@ -761,11 +792,14 @@ mod tests {
 		true
 	}
 
-	/// One long `z` for the candidate's own challenge, used only to check that
-	/// the judge scores a relation it did not choose. Not a forger.
-	fn long_witness(instance: &ForgeryInstance) -> Candidate {
+	/// One long `z` whose high-bits relation holds for `hint`. The challenge is
+	/// `H(μ ‖ w1Encode(UseHint(hint, 0)))`, and `z` solves `Az = c·2^D·t1`, so
+	/// the residual the hint corrects is zero. Not a forger.
+	fn long_witness(instance: &ForgeryInstance, hint: &[u8]) -> Candidate {
 		let mu = message_representative(instance.public_key(), instance.message());
-		let challenge = commitment_challenge(&mu, &Polyvec::<K>::default());
+		let mut high_bits = Polyvec::<K>::default();
+		polyvec::use_hint::<K, GAMMA2>(&mut high_bits, &hint_vector(hint));
+		let challenge = commitment_challenge(&mu, &high_bits);
 		let mut rho = [0u8; params::SEEDBYTES];
 		let mut t1 = Polyvec::<K>::default();
 		packing::unpack_pk::<K, PK>(&mut rho, &mut t1, instance.public_key());
@@ -808,13 +842,21 @@ mod tests {
 				coeffs.push(center_mod_q(c as i64 * r_inv));
 			}
 		}
-		candidate(coeffs, challenge)
+		Candidate::new(coeffs, challenge, hint.to_vec())
+	}
+
+	fn hint_with_ones(ones: usize) -> Vec<u8> {
+		let mut hint = vec![0u8; HINT_LEN];
+		for bit in hint.iter_mut().take(ones) {
+			*bit = 1;
+		}
+		hint
 	}
 
 	#[test]
 	fn a_long_candidate_that_meets_the_relation_is_scored() {
 		let instance = instance(b"long");
-		let witness = long_witness(&instance);
+		let witness = long_witness(&instance, &hint_with_ones(0));
 		assert!(equation_residual_is_zero(&instance, &witness));
 		let score = instance.judge(&witness).expect("the relation holds, so the length is a score");
 		assert!(score.max_abs > B, "this witness is longer than B: {}", score.max_abs);
@@ -830,6 +872,35 @@ mod tests {
 			Err(ForgeryRejection::EquationUnsatisfied),
 			"the harness does not substitute its own challenge"
 		);
+	}
+
+	/// `ω` ones still score. One more satisfies the same relation and does not:
+	/// the hint-weight limit stays in force with the norm bound lifted.
+	#[test]
+	fn a_hint_of_weight_omega_scores_and_one_more_does_not() {
+		assert_eq!(OMEGA, 80);
+		let instance = instance(b"hint-weight");
+
+		let at_limit = long_witness(&instance, &hint_with_ones(OMEGA));
+		let centered: Vec<i64> = at_limit.coeffs.iter().map(|&x| center_mod_q(x)).collect();
+		assert!(instance.predicate_holds(&centered, &at_limit.challenge, &at_limit.hint));
+		let score = instance.judge(&at_limit).expect("ω ones are a ranked hint");
+		assert!(!score.valid_signature, "this witness is long, so the flag stays separate");
+
+		let over = long_witness(&instance, &hint_with_ones(OMEGA + 1));
+		let centered: Vec<i64> = over.coeffs.iter().map(|&x| center_mod_q(x)).collect();
+		assert!(
+			instance.predicate_holds(&centered, &over.challenge, &over.hint),
+			"81 ones still meet the high-bits relation"
+		);
+		assert_eq!(
+			instance.judge(&over),
+			Err(ForgeryRejection::HintWeight { ones: OMEGA + 1, limit: OMEGA }),
+		);
+
+		let mut not_binary = at_limit;
+		not_binary.hint[0] = 2;
+		assert_eq!(instance.judge(&not_binary), Err(ForgeryRejection::HintByte { value: 2 }));
 	}
 
 	#[test]

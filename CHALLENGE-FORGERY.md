@@ -38,7 +38,9 @@ A [`Candidate`](lattice-attack/src/forgery.rs): the response `z` (`l·N = 4·256
 1024` integer coefficients), the challenge, and the hint. The coefficients are
 read modulo `q = 8380417` at their centered representative, so adding `q` to a
 coefficient changes nothing. The harness does not replace the challenge or the
-hint you put there.
+hint you put there. The hint is one byte per coefficient, `0` or `1`, and at
+most `ω = 80` of them may be `1` — the ML-DSA-44 hint weight. A heavier hint,
+or a byte that is not `0` or `1`, is not scored.
 
 ## Validity
 
@@ -50,10 +52,12 @@ challenge == H(μ ‖ w1Encode( UseHint(hint, A·z − c·2^D·t1) ))
 ```
 
 A candidate that meets this relation receives a finite score even when `z` is
-longer than the acceptance bound. A pure norm minimisation that misses the
-relation does not. The zero vector misses it, so **the zero vector never
-scores**. A candidate that fails the relation is a failed run, not a ranked
-score.
+longer than the acceptance bound, as long as the hint has at most `ω = 80`
+ones. That weight limit stays; only the infinity-norm bound is lifted. A hint
+with 81 ones is not a ranked score and is not a valid signature. A pure norm
+minimisation that misses the relation does not score either. The zero vector
+misses it, so **the zero vector never scores**. A candidate that fails the
+relation is a failed run, not a ranked score.
 
 ## The score
 
