@@ -385,81 +385,78 @@ jobs:
       - name: Report the verdict
         run: test "${{ steps.verify.outputs.status }}" = accepted
 
-  # Comments on the PR with the score. Only from main's copy of this file: a
+  # Records the run under records/forgery/, comments on the PR, and tells the
+  # site. Does not promote to main yet. Only from main's copy of this file: a
   # branch exercising `forge` through workflow_call arrives under another
-  # event and is skipped here. Does not touch the records branch or promote
-  # to main: there is no forgery board yet.
+  # event and is skipped here. Shares the `publish` concurrency group with
+  # the key-recovery publish job so both serialise writes to the records branch.
   publish:
     needs: forge
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     concurrency:
-      group: publish-forgery
+      group: publish
       queue: max
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ github.run_id }}
+      SITE_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: run
           path: artifact
 
-      - name: Comment on the pull request
+      - name: Load the records branch
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
+          git config user.name "mldsa.fail"
+          git config user.email "mldsa.fail@users.noreply.github.com"
+          if git fetch --no-tags origin records; then
+            git worktree add records origin/records
+          else
+            git worktree add --detach records
+            git -C records checkout --orphan records
+            git -C records rm -rfq .
+            # Keep the key-recovery board shape so the site sync stays valid.
+            printf '%s\n' '{"schema":3,"record":null,"runs":[]}' > records/index.json
+            mkdir -p records/runs
+          fi
+          mkdir -p records/forgery/runs
 
-          artifact = Path("artifact")
-          meta = json.loads((artifact / "meta.json").read_text())
-          pr = meta["pr"]
-          run_url = meta.get("run_url") or f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['RUN_ID']}"
+      - name: Fold the run into the forgery records
+        id: fold
+        run: |
+          pr=$(jq -r .pr artifact/meta.json)
+          gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author > pr.json
+          python3 .github/scripts/publish_forgery.py fold artifact records/forgery pr.json > decision.json
+          jq . decision.json
+          {
+            echo "pr=$pr"
+            echo "status=$(jq -r .status decision.json)"
+          } >> "$GITHUB_OUTPUT"
+          cd records
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Forgery run $RUN_ID: PR #$pr, $(jq -r .status ../decision.json)"
+          git push origin HEAD:refs/heads/records
 
-          if meta.get("infrastructure_failure") is True:
-              body = (
-                  f"The forgery job stopped before the run started (infrastructure failure). "
-                  f"Re-dispatch the Forgery workflow when ready.\n\n[Run log]({run_url})."
-              )
-          else:
-              score = {}
-              score_path = artifact / "score.json"
-              if score_path.exists():
-                  score = json.loads(score_path.read_text())
-              status = score.get("status", "failed")
-              if status == "accepted":
-                  excess = score.get("excess_inf")
-                  excess_l1 = score.get("excess_l1")
-                  valid = score.get("valid_signature")
-                  lines = [
-                      f"Forgery run [finished]({run_url}): **accepted**.",
-                      "",
-                      f"- `excess_inf`: {excess}",
-                      f"- `excess_l1`: {excess_l1}",
-                      f"- `valid_signature`: {valid}",
-                  ]
-                  if meta.get("smoke"):
-                      lines.append("")
-                      lines.append("Smoke run: not ranked.")
-                  body = "\n".join(lines)
-              elif status == "rejected":
-                  reason = score.get("rejection", "unknown")
-                  body = (
-                      f"The candidate left by this forgery submission was **rejected** "
-                      f"by the judge: {reason}.\n\n[Run log]({run_url})."
-                  )
-              else:
-                  body = f"The forgery run [failed]({run_url}); see the job log."
+      - name: Comment on the pull request
+        if: always() && steps.fold.outputs.pr != ''
+        run: |
+          jq -r .comment decision.json > comment.md
+          gh pr comment "${{ steps.fold.outputs.pr }}" --repo "$GITHUB_REPOSITORY" --body-file comment.md
 
-          Path("comment.md").write_text(body + "\n")
-          subprocess.run(
-              ["gh", "pr", "comment", str(pr), "--repo", os.environ["GITHUB_REPOSITORY"], "--body-file", "comment.md"],
-              check=True,
-          )
-          PY
+      - name: Notify the site
+        if: always() && vars.SITE_REPOSITORY != '' && env.SITE_TOKEN != ''
+        run: |
+          GH_TOKEN="$SITE_TOKEN" gh api "repos/${{ vars.SITE_REPOSITORY }}/dispatches" \
+            -f event_type=records-updated -f 'client_payload[run_id]'="$RUN_ID"
