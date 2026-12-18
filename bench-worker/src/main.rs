@@ -1,7 +1,7 @@
 //! The contestant's process. `bench` starts it with two pipes, requests on
 //! standard input and replies on standard output (`runner::worker`), and it
 //! holds nothing else of the run: not the seed, not the snapshot stream.
-//! This is the one binary that links the `submission` crate, so the
+//! This is the one binary that links the `key-recovery-submission` crate, so the
 //! workflow builds and runs it sandboxed and trusts nothing it does beyond
 //! the bounded frames it replies with. Reducers must print to standard
 //! error: standard output is the protocol.
@@ -31,7 +31,7 @@ fn main() -> ExitCode {
 /// the `submission` feature; any other build of this binary refuses to run.
 #[cfg(feature = "submission")]
 fn reducer() -> Result<impl qp_rusty_crystals_lattice_attack::Reducer, String> {
-	Ok(submission::reducer())
+	Ok(key_recovery_submission::reducer())
 }
 
 #[cfg(not(feature = "submission"))]

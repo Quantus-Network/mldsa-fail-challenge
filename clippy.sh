@@ -4,6 +4,6 @@ set -euo pipefail
 
 taplo format
 cargo +nightly fmt --all
-# No --all-features: it would enable bench/submission and build contestant code.
+# No --all-features: it would enable bench-worker/submission feature and build contestant code.
 cargo clippy --workspace --all-targets --locked -- -D warnings
 

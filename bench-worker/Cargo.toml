@@ -9,9 +9,9 @@ description = "Runs the submission's reducer on the host's instructions; the onl
 [dependencies]
 qp-rusty-crystals-lattice-attack = { path = "../lattice-attack" }
 runner = { path = "../runner" }
-submission = { path = "../submission", optional = true }
+key-recovery-submission = { path = "../key-recovery-submission", optional = true }
 
 [features]
 # Links the contestant's crate. Enabled only by the sandboxed build in
 # benchmark.yml: never pass it, or --all-features, anywhere else.
-submission = ["dep:submission"]
+submission = ["dep:key-recovery-submission"]

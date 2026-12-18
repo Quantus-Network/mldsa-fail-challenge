@@ -1,8 +1,8 @@
 [workspace]
-# `submission` and `forgery-submission` are contestant code: each is built
+# `key-recovery-submission` and `forgery-submission` are contestant code: each is built
 # only by its worker's `submission` feature, inside the sandbox, and never as
 # a workspace member.
-exclude = ["forgery-submission", "submission"]
+exclude = ["forgery-submission", "key-recovery-submission"]
 members = [
 	"bench",
 	"bench-worker",
