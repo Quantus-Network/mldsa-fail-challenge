@@ -1,4 +1,4 @@
-//! The trusted side of a run. This binary never links the `submission`
+//! The trusted side of a run. This binary never links the `key-recovery-submission`
 //! crate: contestant code only ever runs inside `bench`.
 //!
 //! ```text

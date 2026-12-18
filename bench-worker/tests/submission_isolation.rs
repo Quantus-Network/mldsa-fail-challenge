@@ -1,9 +1,9 @@
 //! Contestant code must only ever be built by `benchmark.yml`, inside the
 //! sandbox, and only ever run in `bench-worker`. These tests pin the
 //! structure that makes that true for every command run without
-//! `bench-worker`'s `submission` feature: `submission` is not a workspace
-//! member, only that feature links it, and the `bench` host has no path to
-//! it at all.
+//! `bench-worker`'s `submission` feature: `key-recovery-submission` is not a
+//! workspace member, only that feature links it, and the `bench` host has no
+//! path to it at all.
 
 use std::process::{Command, Output, Stdio};
 
@@ -37,24 +37,24 @@ fn tree_packages(args: &[&str]) -> Vec<String> {
 fn submission_is_not_a_workspace_member() {
 	let members = tree_packages(&["--workspace", "--depth", "0"]);
 	assert!(members.contains(&"bench-worker".to_owned()), "members: {members:?}");
-	assert!(!members.contains(&"submission".to_owned()), "members: {members:?}");
+	assert!(!members.contains(&"key-recovery-submission".to_owned()), "members: {members:?}");
 }
 
 #[test]
 fn default_features_never_reach_submission() {
 	let packages = tree_packages(&["--workspace", "-e", "normal,build,dev"]);
 	assert!(packages.contains(&"bench-worker".to_owned()), "packages: {packages:?}");
-	assert!(!packages.contains(&"submission".to_owned()), "packages: {packages:?}");
+	assert!(!packages.contains(&"key-recovery-submission".to_owned()), "packages: {packages:?}");
 }
 
 #[test]
 fn submission_feature_links_it_into_the_worker_only() {
 	let packages = tree_packages(&["-p", "bench-worker", "-F", "submission", "-e", "normal"]);
-	assert!(packages.contains(&"submission".to_owned()), "packages: {packages:?}");
+	assert!(packages.contains(&"key-recovery-submission".to_owned()), "packages: {packages:?}");
 	// The host has no feature to enable and no optional dependency to reach.
 	let packages = tree_packages(&["-p", "bench", "-e", "normal,build,dev"]);
 	assert!(packages.contains(&"bench".to_owned()), "packages: {packages:?}");
-	assert!(!packages.contains(&"submission".to_owned()), "packages: {packages:?}");
+	assert!(!packages.contains(&"key-recovery-submission".to_owned()), "packages: {packages:?}");
 	let manifest = std::fs::read_to_string(format!("{WORKSPACE}/bench/Cargo.toml")).unwrap();
 	assert!(!manifest.contains("submission =") && !manifest.contains("[features]"), "{manifest}");
 }

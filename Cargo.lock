@@ -23,7 +23,7 @@ version = "0.1.0"
 dependencies = [
  "qp-rusty-crystals-lattice-attack",
  "runner",
- "submission",
+ "key-recovery-submission",
 ]
 
 [[package]]
@@ -313,7 +313,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "submission"
+name = "key-recovery-submission"
 version = "0.1.0"
 dependencies = [
  "qp-rusty-crystals-lattice-attack",

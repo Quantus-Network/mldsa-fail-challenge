@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "Apache-2.0"
-description = "Trusted seed derivation and verification; never links the submission"
+description = "Trusted seed derivation and verification; never links contestant code"
 
 [dependencies]
 bls12_381 = { workspace = true }

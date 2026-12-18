@@ -3,7 +3,7 @@
 ## Purpose
 
 This repository is the mldsa.fail challenge: contestants submit a lattice
-reduction algorithm as the `submission` crate, a fixed runner times it on a
+reduction algorithm as the `key-recovery-submission` crate, a fixed runner times it on a
 fresh ML-DSA-44 public-matrix lattice, and a certified verifier scores the
 basis it leaves behind. `CHALLENGE.md` is the contract with contestants;
 keep it true when changing anything it describes.
@@ -24,12 +24,12 @@ keep it true when changing anything it describes.
  helpers, the snapshot stream framing (shared by both tracks), the sink's
  acceptance rules (generic over a validator: `Options::for_basis` /
  `for_candidate`), and the two host–worker protocols (`worker`,
- `forge_worker`). Must never depend on `submission` or `forgery-submission`.
+ `forge_worker`). Must never depend on `key-recovery-submission` or `forgery-submission`.
 - `bench/` – the key-recovery host: runs the reducer under the harness in a
  worker process it starts, and streams every counted basis to `runner sink`,
- which writes the one the workflow scores. Never links `submission` and
+ which writes the one the workflow scores. Never links `key-recovery-submission` and
  has no feature that could.
-- `bench-worker/` – the only binary that links `submission`, and only under
+- `bench-worker/` – the only binary that links `key-recovery-submission`, and only under
  its `submission` feature; takes the steps the host asks for and answers
  each with the basis, over its standard input and output.
 - `forge/` – the forgery host: the key-recovery `bench` analogue. Runs the
@@ -37,11 +37,11 @@ keep it true when changing anything it describes.
  counted candidate to `runner forge-sink`. Never links `forgery-submission`.
 - `forge-worker/` – the only binary that links `forgery-submission`, and only
  under its `submission` feature; the forgery analogue of `bench-worker`.
-- `submission/` – the contestant's reducer crate (key-recovery track).
+- `key-recovery-submission/` – the contestant's reducer crate (key-recovery track).
  `main` always holds the record. Not a workspace member. Its `Cargo.toml`
  sets `build = false` and every submission must keep it identical to `main`'s.
 - `forgery-submission/` – the contestant's forger crate (forgery track). Same
- rules and freeze as `submission/`; also not a workspace member.
+ rules and freeze as `key-recovery-submission/`; also not a workspace member.
 - `.github/workflows/` – `intake` (PR label → submission commit → dispatch),
  `benchmark` (job `bench`: sandboxed run → trusted verify → artifact; job
  `publish`: records branch, promotion to `main`, PR comment, site dispatch),
@@ -65,7 +65,7 @@ keep it true when changing anything it describes.
   enables. Never enable that feature, or pass `--all-features`, anywhere
   else: scripts, CI, or editor settings (leave rust-analyzer's
   `cargo.features` at its default, never `"all"`). Keep the submission
-  `Cargo.toml` freeze in the workflows that build it (`submission/` in
+  `Cargo.toml` freeze in the workflows that build it (`key-recovery-submission/` in
   `intake` and `benchmark`, `forgery-submission/` in `forgery`), which is
   what stops a submission running code at build time. Anything that scores
   or publishes must be reachable without linking either submission crate

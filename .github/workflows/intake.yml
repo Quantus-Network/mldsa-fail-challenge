@@ -2,7 +2,7 @@
 #
 # Runs in the base repository's context (pull_request_target) with write
 # access, so it never executes anything from the pull request: it only copies
-# the PR's `submission/` directory onto `main` and records the result on a
+# the PR's `key-recovery-submission/` directory onto `main` and records the result on a
 # `submissions/pr-<n>-<sha>` branch of its own, which nothing moves later, so
 # a queued run's commit stays fetchable when the PR is labelled again. The
 # `run` label is the maintainer's approval for one benchmark run and is
@@ -45,26 +45,26 @@ jobs:
       - name: Fetch the pull request head
         run: git fetch --no-tags origin "pull/$PR/head:pr-head" && test "$(git rev-parse pr-head)" = "$PR_HEAD"
 
-      - name: Reject changes outside submission/
+      - name: Reject changes outside key-recovery-submission/
         run: |
-          outside=$(git diff --no-renames --name-only "$(git merge-base main pr-head)" pr-head | grep -v '^submission/' || true)
+          outside=$(git diff --no-renames --name-only "$(git merge-base main pr-head)" pr-head | grep -v '^key-recovery-submission/' || true)
           if [ -n "$outside" ]; then
-            printf 'This pull request changes files outside `submission/`, which is the only editable path:\n\n```\n%s\n```\n\nSee CHALLENGE.md.\n' "$outside" > reason.md
+            printf 'This pull request changes files outside `key-recovery-submission/`, which is the only editable path:\n\n```\n%s\n```\n\nSee CHALLENGE.md.\n' "$outside" > reason.md
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reason.md
             exit 1
           fi
 
-      # main's submission/Cargo.toml sets `build = false`; keeping it byte for
+      # main's key-recovery-submission/Cargo.toml sets `build = false`; keeping it byte for
       # byte means nothing in a submission runs at build time.
       - name: Reject build configuration changes
         run: |
           problems=""
-          git diff --quiet main pr-head -- submission/Cargo.toml || problems="submission/Cargo.toml differs from main"
-          if git cat-file -e pr-head:submission/build.rs 2>/dev/null; then
-            problems="$problems${problems:+; }submission/build.rs exists"
+          git diff --quiet main pr-head -- key-recovery-submission/Cargo.toml || problems="key-recovery-submission/Cargo.toml differs from main"
+          if git cat-file -e pr-head:key-recovery-submission/build.rs 2>/dev/null; then
+            problems="$problems${problems:+; }key-recovery-submission/build.rs exists"
           fi
           if [ -n "$problems" ]; then
-            printf 'This pull request changes the build configuration (%s).\n\n`submission/Cargo.toml` must be identical to the one on `main` (merge `main` into your branch if it is behind), and build scripts are not allowed. See CHALLENGE.md.\n' "$problems" > reason.md
+            printf 'This pull request changes the build configuration (%s).\n\n`key-recovery-submission/Cargo.toml` must be identical to the one on `main` (merge `main` into your branch if it is behind), and build scripts are not allowed. See CHALLENGE.md.\n' "$problems" > reason.md
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file reason.md
             exit 1
           fi
@@ -74,12 +74,12 @@ jobs:
         run: |
           git config user.name "mldsa.fail"
           git config user.email "mldsa.fail@users.noreply.github.com"
-          git rm -r -q submission
-          git checkout pr-head -- submission
-          git add -A submission
+          git rm -r -q key-recovery-submission
+          git checkout pr-head -- key-recovery-submission
+          git add -A key-recovery-submission
           git commit -q -m "PR #$PR: $PR_TITLE" -m "Submission $PR_HEAD by @$PR_AUTHOR, replayed onto main $(git rev-parse --short main)." \
             --author="$PR_AUTHOR <$PR_AUTHOR_ID+$PR_AUTHOR@users.noreply.github.com>"
-          test -z "$(git diff --no-renames --name-only main HEAD | grep -v '^submission/' || true)"
+          test -z "$(git diff --no-renames --name-only main HEAD | grep -v '^key-recovery-submission/' || true)"
           git push origin "HEAD:refs/heads/submissions/pr-$PR-$(git rev-parse HEAD)"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 

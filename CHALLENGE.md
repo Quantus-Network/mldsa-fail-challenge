@@ -86,7 +86,7 @@ sandbox is killed.
 
 ## How to submit
 
-1. Fork this repository and edit **only** `submission/`. It is a Rust crate
+1. Fork this repository and edit **only** `key-recovery-submission/`. It is a Rust crate
    that exports one function:
 
    ```rust
@@ -96,7 +96,7 @@ sandbox is killed.
    `Reducer::step` is called repeatedly with the current `&mut Basis` until
    the budget is spent; see `lattice-attack/src/harness.rs`. Use as many
    threads as you like, and print to standard error only: standard output
-   is the pipe to the host. Fill in `submission/SUBMISSION.toml` so the
+   is the pipe to the host. Fill in `key-recovery-submission/SUBMISSION.toml` so the
    board can say what you did. To try it on a small instance and score the
    result:
 
@@ -113,7 +113,7 @@ sandbox is killed.
    it.
 
 2. Open a pull request against `main`. A pull request that touches anything
-   outside `submission/` is refused.
+   outside `key-recovery-submission/` is refused.
 
 3. A maintainer adds the `run` label. That queues exactly one benchmark run of
    your branch head and removes the label; push again and ask again. Runs
@@ -122,7 +122,7 @@ sandbox is killed.
 
 4. The result is posted on your pull request, with the seed, the drand round,
    the run log and the basis as artifacts. If it beats the standing record by
-   more than 10000 bits (`PROMOTION_MARGIN_BITS`), your `submission/` is
+   more than 10000 bits (`PROMOTION_MARGIN_BITS`), your `key-recovery-submission/` is
    committed to `main` and your name goes on the board at
    [mldsa.fail](https://mldsa.fail).
    The pull request is then closed. A smoke test leaves it open, and so does
@@ -134,11 +134,11 @@ sandbox is killed.
 ## Dependencies and sandbox
 
 The build uses `main`'s `Cargo.lock` with `--locked --offline`, and the
-lockfile records `submission`'s own dependency list, so adding any
-dependency to `submission/Cargo.toml` fails the build. If you need a crate,
-open a separate pull request that adds it to `submission/Cargo.toml` and
+lockfile records `key-recovery-submission`'s own dependency list, so adding any
+dependency to `key-recovery-submission/Cargo.toml` fails the build. If you need a crate,
+open a separate pull request that adds it to `key-recovery-submission/Cargo.toml` and
 `Cargo.lock` and say why; once that is on `main`, submissions can use it.
-A submission must also leave `submission/Cargo.toml` identical to the copy
+A submission must also leave `key-recovery-submission/Cargo.toml` identical to the copy
 on `main` (merge `main` if yours is behind). That copy sets `build = false`:
 build scripts are not allowed.
 Your crate is built and run as an unprivileged user with no network access,
@@ -152,8 +152,8 @@ is kept in the run's log; the rest is discarded.
 
 ## What is not allowed
 
-- Changing anything outside `submission/`, or `submission/Cargo.toml`.
-- Build scripts (`submission/build.rs` or any other).
+- Changing anything outside `key-recovery-submission/`, or `key-recovery-submission/Cargo.toml`.
+- Build scripts (`key-recovery-submission/build.rs` or any other).
 - Reading the seed, the instance or anything else from outside the harness.
 - Precomputation keyed to a specific instance. Instances are fresh per run.
 - Producing the scored basis by any means other than returning it from
