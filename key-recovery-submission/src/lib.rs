@@ -26,6 +26,9 @@ const WINDOW_HALF: usize = 256;
 const BETA_START: usize = 10;
 const BETA_STEP: usize = 2;
 const TOURS_PER_BETA: usize = 3;
+/// Enumeration cost grows rapidly past this block size; keep repeating
+/// tours here instead of advancing into exponentially slower blocks.
+const BETA_MAX: usize = 38;
 
 pub fn reducer() -> impl Reducer {
 	WindowReducer { state: None }
@@ -190,8 +193,9 @@ impl Reducer for WindowReducer {
 			);
 			st.tours_at_beta += 1;
 			let stalled = gain_bits < 1.0 || st.tours_at_beta >= TOURS_PER_BETA;
-			if stalled && st.beta + BETA_STEP <= 2 * st.s {
-				st.beta = (st.beta + BETA_STEP).min(2 * st.s);
+			let beta_cap = BETA_MAX.min(2 * st.s);
+			if stalled && st.beta < beta_cap {
+				st.beta = (st.beta + BETA_STEP).min(beta_cap);
 				st.tours_at_beta = 0;
 			}
 			if ctx.should_stop() {
