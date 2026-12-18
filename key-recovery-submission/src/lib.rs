@@ -180,8 +180,7 @@ impl Reducer for WindowReducer {
 			let gain_bits = (before - after) / core::f64::consts::LN_2;
 			let lnq = (Q as f64).ln();
 			let cum = (lnq * (st.s as f64) * ((2 * st.s) as f64 - 1.0 - (st.s as f64 - 1.0) / 2.0) -
-				after) /
-				core::f64::consts::LN_2;
+				after) / core::f64::consts::LN_2;
 			eprintln!(
 				"[submission] beta={} gain_bits={:.1} total={:.1} eta={:.1}s",
 				st.beta,
