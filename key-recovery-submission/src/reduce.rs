@@ -268,7 +268,7 @@ pub fn fast_lll(
 	let min_swap = start;
 	while k < end {
 		iters += 1;
-		if iters & 1023 == 0 && stop() {
+		if iters & 127 == 0 && stop() {
 			return false;
 		}
 		// If the incremental GSO has drifted or rows grew, refresh the
@@ -281,7 +281,17 @@ pub fn fast_lll(
 		}
 		// size-reduce row k against rows 0..k
 		let mut big_row: Option<Vec<Big>> = None;
+		let mut passes = 0usize;
 		loop {
+			passes += 1;
+			if passes > 16 || stop() {
+				if passes > 16 {
+					// Incremental GSO values became unreliable; refresh on the
+					// next outer iteration rather than spinning on huge mu.
+					since_refresh = refresh_every;
+				}
+				break;
+			}
 			let mut pass = false;
 			for j in (0..k).rev() {
 				let m = ws.mu[k][j];
@@ -400,7 +410,7 @@ pub fn bkz_tour(
 	refresh: u64,
 	stop: &mut dyn FnMut() -> bool,
 ) -> Option<usize> {
-	use qp_rusty_crystals_lattice_attack::reducers::bkz::{enumerate, insert_euclid, insert_lll};
+	use qp_rusty_crystals_lattice_attack::reducers::bkz::{enumerate, insert_euclid};
 	use std::cmp::min;
 	let d = ws.dim();
 	let mut insertions = 0;
@@ -417,16 +427,16 @@ pub fn bkz_tour(
 		}
 		let radius = block_radius_sq(ws, k, n, gh_factor);
 		if let Some((x, _)) = enumerate(ws, k, n, radius, stop) {
-			// Make the Householder data valid up to the end of this block;
-			// insert_lll only touches rows up to k + n.
-			let upto = min(ws.dim(), k + n + 1);
-			ws.invalidate_from(0);
-			ws.ensure(upto);
-			if !insert_lll(ws, k, &x, delta, eta, stop) {
-				insert_euclid(ws, k, &x);
-			}
+			// Rotate the enumeration vector to the front of the block with
+			// unimodular row operations, refresh the GSO, and LLL-reduce the
+			// whole block with our stop-aware incremental LLL. This avoids
+			// the reference insert_lll's unbounded Householder retry loop.
+			insert_euclid(ws, k, &x);
 			sync(ws);
 			insertions += 1;
+			if !fast_lll(ws, k, k + n, delta, eta, refresh, stop) {
+				return None;
+			}
 			if stop() {
 				return None;
 			}
