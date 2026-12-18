@@ -135,8 +135,12 @@ fn forge(flags: &Flags, started: Instant) -> Result<ExitCode, String> {
 	let termination = outcome?;
 	snapshots.status.map_err(|e| format!("{}: {e}", snapshots.target))?;
 	if let Some(path) = flags.get("report") {
-		fs::write(path, format!("{{\"termination\":\"{termination:?}\"}}"))
-			.map_err(|e| format!("{path}: {e}"))?;
+		let elapsed_secs = started.elapsed().as_secs_f64();
+		fs::write(
+			path,
+			format!("{{\"termination\":\"{termination:?}\",\"elapsed_secs\":{elapsed_secs}}}\n"),
+		)
+		.map_err(|e| format!("{path}: {e}"))?;
 	}
 	eprintln!("forge: finished ({termination:?})");
 	Ok(if matches!(termination, Termination::ReducerPanicked | Termination::Watchdog) {

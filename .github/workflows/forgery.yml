@@ -4,15 +4,16 @@
 # is fixed. The public key is derived in this job from the replayed submission
 # and randomness the sandbox never receives; only the public key is passed to
 # the forger. A candidate is scored when it satisfies the ML-DSA high-bits
-# relation, whether or not it is short enough to be a signature. There is no
-# published record yet, so this
-# workflow runs and judges but does not promote or touch the records branch.
+# relation, whether or not it is short enough to be a signature.
 #
-# There is no intake for this track: a maintainer dispatches this workflow,
-# from main, on the pull request head they reviewed. The workflow itself
-# replays that head's forgery-submission/ onto main as a single commit and
-# scores that, so a submission may carry any number of commits and the trusted
-# crates built are always main's.
+# Process matches the key-recovery track: sandboxed worker → host stream →
+# trusted sink → trusted verify → artifact → publish job that comments on the
+# PR. There is no forgery records board yet, so publish does not fold into
+# `records` or promote to `main`. There is no intake: a maintainer dispatches
+# this workflow, from main, on the pull request head they reviewed. The
+# workflow itself replays that head's forgery-submission/ onto main as a
+# single commit and scores that, so a submission may carry any number of
+# commits and the trusted crates built are always main's.
 #
 # Trust boundary: everything runs as the `runner` user except the build and
 # execution of `forge-worker`, the only binary that links the forgery
@@ -23,7 +24,9 @@
 # own clock, which keeps the newest candidate that fully arrived by the deadline
 # and is the only writer of the scored file. The trusted `runner forge-verify`
 # judges that file. Nothing the sandboxed process prints or writes affects the
-# score: it holds no descriptor but its pipes to the host.
+# score: it holds no descriptor but its pipes to the host. The host does not
+# judge in-process: unlike key recovery there is no `--skip-final-verify` flag,
+# because `forge` never ran a final verify of its own.
 name: Forgery
 
 on:
@@ -39,7 +42,9 @@ on:
         description: Budget override in seconds (smoke tests only)
         default: ""
   # Lets a workflow on a feature branch exercise this one before it reaches
-  # main, where workflow_dispatch becomes available.
+  # main, where workflow_dispatch becomes available. The caller must grant
+  # the publish job's permissions even though that job is skipped for it;
+  # see AGENTS.md.
   workflow_call:
     inputs:
       commit:
@@ -60,8 +65,9 @@ env:
   PR: ${{ inputs.pr }}
   SECS: ${{ inputs.secs || vars.FORGE_SECS || '600' }}
   # Backstop only: the sink stops accepting candidates at the deadline and the
-  # host ends the run itself; this kills a host that somehow does not.
-  KILL_AFTER_SECS: 120
+  # host ends the run itself; this kills a host that somehow does not. Same
+  # grace as the key-recovery track.
+  KILL_AFTER_SECS: 900
   WORK: /work
   # Every sandboxed process lives in this cgroup (root-owned, not delegated,
   # so the contestant can neither leave it nor touch its control files).
@@ -80,7 +86,8 @@ jobs:
     runs-on: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     # One run at a time, every queued run kept: timings are only comparable on
-    # an idle machine, and an approved run must never be dropped.
+    # an idle machine, and an approved run must never be dropped. Separate from
+    # the key-recovery `benchmark` group so the tracks do not block each other.
     concurrency:
       group: forgery
       queue: max
@@ -246,6 +253,8 @@ jobs:
           # the rest is read and counted.
           { head -c "$SANDBOX_LOG_MAX_BYTES" > trusted/forge.log; wc -c > "$RUNNER_TEMP/stderr-dropped"; } < "$RUNNER_TEMP/stderr" &
           log_pid=$!
+          # The host does not judge its final candidate: the trusted verifier
+          # does. There is no in-process final verify to skip (unlike `bench`).
           timeout -s KILL $((SECS + KILL_AFTER_SECS)) \
             target/release/forge --secs "$SECS" \
             --z - --worker /usr/local/bin/sandboxed-worker \
@@ -275,22 +284,37 @@ jobs:
           test "$sink_status" -eq 0
           test -s trusted/z.bin
 
+      # The forgery judge is a fast high-bits check, not a certified lattice
+      # volume, so it needs only a short bound. A kill is still a rejection.
       - name: Verify (trusted)
         id: verify
         timeout-minutes: 5
+        env:
+          VERIFY_TIMEOUT_SECS: 120
         run: |
-          target/release/runner forge-verify \
+          timeout -s KILL "$VERIFY_TIMEOUT_SECS" \
+            target/release/runner forge-verify \
             --public-key trusted/public-key.bin \
             --z trusted/z.bin --score trusted/score.json && status=0 || status=$?
           case $status in
             0) echo "status=accepted" >> "$GITHUB_OUTPUT" ;;
             1) echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
+            124 | 137)
+              echo "forge-verify killed after $VERIFY_TIMEOUT_SECS s"
+              jq -n --arg reason "verification exceeded $VERIFY_TIMEOUT_SECS s" \
+                '{status: "rejected", rejection: $reason, track: "forgery"}' > trusted/score.json
+              echo "status=rejected" >> "$GITHUB_OUTPUT" ;;
             *)
               echo "runner forge-verify exited $status"
               exit 1 ;;
           esac
           test -s trusted/score.json
 
+      # Always written, so that publish can tell what happened even when an
+      # earlier step aborted. A job that stopped before the run step started,
+      # for any reason but the submission failing to compile, is an
+      # infrastructure failure: publish does not treat it as a scored run.
+      # Any other failure is a failed run.
       - name: Record metadata
         if: always()
         env:
@@ -299,10 +323,18 @@ jobs:
           STARTED: ${{ steps.run.outputs.started }}
           FINISHED: ${{ steps.run.outputs.finished }}
           FORGE_EXIT: ${{ steps.run.outputs.exit }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BUILD_COMPILED: ${{ steps.build.outputs.compiled }}
           RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
           SMOKE: ${{ inputs.secs != '' }}
         run: |
           mkdir -p trusted
+          # The build step also ends what the build left running, as root;
+          # only a failure before it had a worker is the submission's.
+          did_not_compile=false
+          if [ "$BUILD_OUTCOME" = failure ] && [ "$BUILD_COMPILED" != true ]; then did_not_compile=true; fi
+          infrastructure_failure=false
+          if [ -z "$STARTED" ] && [ "$did_not_compile" = false ]; then infrastructure_failure=true; fi
           jq -n \
             --arg commit "$COMMIT" \
             --arg replayed "$REPLAYED" \
@@ -314,20 +346,30 @@ jobs:
             --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1)" \
             --argjson vcpus "$(nproc)" \
             --argjson forge_exit "${FORGE_EXIT:-null}" \
+            --argjson infrastructure_failure "$infrastructure_failure" \
             --arg run_id "$GITHUB_RUN_ID" \
             --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson smoke "$SMOKE" \
             '{track: "forgery", commit: $commit, replayed: $replayed, pr: $pr, started: $started,
               finished: $finished, budget_secs: $budget_secs,
               runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
-              forge_exit: $forge_exit, run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
+              forge_exit: $forge_exit, infrastructure_failure: $infrastructure_failure,
+              run_id: $run_id, run_url: $run_url, smoke: $smoke}' \
             > trusted/meta.json
+          # From the object store, never the working tree, and bounded.
+          toml=HEAD:forgery-submission/SUBMISSION.toml
+          if git cat-file -e "$toml" 2>/dev/null && [ "$(git cat-file -s "$toml")" -le 65536 ]; then
+            git cat-file blob "$toml" > trusted/SUBMISSION.toml
+          fi
+          if size=$(git cat-file -s HEAD 2>/dev/null) && [ "$size" -le 65536 ]; then
+            git log -1 --format=%s HEAD > trusted/subject.txt
+          fi
           if [ -s trusted/score.json ]; then
             {
               echo "### Forgery submission \`${COMMIT:0:12}\` (PR #$PR)"
               echo
               echo '```'
-              cat trusted/score.json | jq .
+              jq . trusted/score.json
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -335,14 +377,89 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: forgery-run
+          name: run
           path: trusted
           if-no-files-found: error
           retention-days: 90
 
       - name: Report the verdict
+        run: test "${{ steps.verify.outputs.status }}" = accepted
+
+  # Comments on the PR with the score. Only from main's copy of this file: a
+  # branch exercising `forge` through workflow_call arrives under another
+  # event and is skipped here. Does not touch the records branch or promote
+  # to main: there is no forgery board yet.
+  publish:
+    needs: forge
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: publish-forgery
+      queue: max
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: run
+          path: artifact
+
+      - name: Comment on the pull request
         run: |
-          case "${{ steps.verify.outputs.status }}" in
-            accepted|rejected) ;;
-            *) exit 1 ;;
-          esac
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          artifact = Path("artifact")
+          meta = json.loads((artifact / "meta.json").read_text())
+          pr = meta["pr"]
+          run_url = meta.get("run_url") or f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['RUN_ID']}"
+
+          if meta.get("infrastructure_failure") is True:
+              body = (
+                  f"The forgery job stopped before the run started (infrastructure failure). "
+                  f"Re-dispatch the Forgery workflow when ready.\n\n[Run log]({run_url})."
+              )
+          else:
+              score = {}
+              score_path = artifact / "score.json"
+              if score_path.exists():
+                  score = json.loads(score_path.read_text())
+              status = score.get("status", "failed")
+              if status == "accepted":
+                  excess = score.get("excess_inf")
+                  excess_l1 = score.get("excess_l1")
+                  valid = score.get("valid_signature")
+                  lines = [
+                      f"Forgery run [finished]({run_url}): **accepted**.",
+                      "",
+                      f"- `excess_inf`: {excess}",
+                      f"- `excess_l1`: {excess_l1}",
+                      f"- `valid_signature`: {valid}",
+                  ]
+                  if meta.get("smoke"):
+                      lines.append("")
+                      lines.append("Smoke run: not ranked.")
+                  body = "\n".join(lines)
+              elif status == "rejected":
+                  reason = score.get("rejection", "unknown")
+                  body = (
+                      f"The candidate left by this forgery submission was **rejected** "
+                      f"by the judge: {reason}.\n\n[Run log]({run_url})."
+                  )
+              else:
+                  body = f"The forgery run [failed]({run_url}); see the job log."
+
+          Path("comment.md").write_text(body + "\n")
+          subprocess.run(
+              ["gh", "pr", "comment", str(pr), "--repo", os.environ["GITHUB_REPOSITORY"], "--body-file", "comment.md"],
+              check=True,
+          )
+          PY
