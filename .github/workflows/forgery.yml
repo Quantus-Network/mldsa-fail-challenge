@@ -422,15 +422,15 @@ jobs:
           git config user.email "mldsa.fail@users.noreply.github.com"
           if git fetch --no-tags origin records; then
             git worktree add records origin/records
+            mkdir -p records/forgery/runs
           else
             git worktree add --detach records
             git -C records checkout --orphan records
             git -C records rm -rfq .
-            # Keep the key-recovery board shape so the site sync stays valid.
-            printf '%s\n' '{"schema":3,"record":null,"runs":[]}' > records/index.json
-            mkdir -p records/runs
+            # Empty key-recovery + forgery shape, with tracked runs/.gitkeep
+            # so the site sync can copy both boards before any key-recovery run.
+            python3 .github/scripts/publish_forgery.py init-orphan records
           fi
-          mkdir -p records/forgery/runs
 
       - name: Fold the run into the forgery records
         id: fold

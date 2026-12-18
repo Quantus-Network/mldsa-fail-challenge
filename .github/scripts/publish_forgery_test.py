@@ -195,5 +195,32 @@ class RecordsCase(unittest.TestCase):
 		self.assertEqual(len(self.index()["runs"]), 1)
 
 
+class OrphanLayoutCase(unittest.TestCase):
+	def test_init_orphan_tracks_runs_directories(self):
+		"""A forgery-first records branch must leave a tree the site sync can copy."""
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp) / "records"
+			root.mkdir()
+			real_run(["git", "init", "-q"], cwd=root, check=True)
+			real_run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+			real_run(["git", "config", "user.name", "test"], cwd=root, check=True)
+			publish.init_orphan(root)
+			real_run(["git", "add", "-A"], cwd=root, check=True)
+			tracked = real_run(
+				["git", "ls-files"], cwd=root, check=True, text=True, capture_output=True,
+			).stdout.splitlines()
+			self.assertIn("runs/.gitkeep", tracked)
+			self.assertIn("forgery/runs/.gitkeep", tracked)
+			self.assertIn("index.json", tracked)
+			self.assertIn("forgery/index.json", tracked)
+			# Empty directories alone are not enough: without the placeholders
+			# Git would omit runs/ and the site sync would ENOENT on copy.
+			self.assertNotIn("runs", tracked)
+			index = json.loads((root / "index.json").read_text())
+			self.assertEqual(index["schema"], publish.KEY_RECOVERY_SCHEMA)
+			self.assertIsNone(index["record"])
+			self.assertEqual(index["runs"], [])
+
+
 if __name__ == "__main__":
 	unittest.main()

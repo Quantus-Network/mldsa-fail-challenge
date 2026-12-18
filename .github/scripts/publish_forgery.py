@@ -1,6 +1,7 @@
 """Maintains the forgery board on the records branch.
 
     publish_forgery.py fold ARTIFACT_DIR FORGERY_RECORDS_DIR PR_JSON
+    publish_forgery.py init-orphan RECORDS_ROOT
 
 `fold` writes `runs/<run_id>.json` and rewrites `index.json` under the
 forgery records directory (normally `records/forgery/` on the records
@@ -8,6 +9,11 @@ branch), then prints a JSON decision for the workflow: the markdown to post
 on the pull request. There is no promotion to `main` yet: a new standing
 record is marked `promoted` with `promotion: "done"` immediately so the
 site can show record / former-record status without waiting on a push.
+
+`init-orphan` writes the empty key-recovery + forgery board shape into a new
+records worktree (including tracked `runs/.gitkeep` placeholders) so a
+forgery publication that creates the branch before any key-recovery run
+still leaves a tree the site sync can copy.
 
 `fold` then commits and pushes the records branch. It closes the pull
 request only after that push. A smoke test stays open. Closing is best
@@ -39,6 +45,9 @@ import tomllib
 from pathlib import Path
 
 SCHEMA = 1
+# Key-recovery board schema written into an orphan records tree so the site
+# sync always finds a root index and a tracked runs/ directory.
+KEY_RECOVERY_SCHEMA = 3
 MAX_TEXT = 2000
 SUMMARY_FIELDS = [
 	"schema", "id", "commit", "replayed", "pr", "author", "title", "name", "model",
@@ -288,6 +297,26 @@ def decide(status, note):
 	}
 
 
+def init_orphan(root):
+	"""Empty key-recovery and forgery board shape for a brand-new records branch.
+
+	Empty directories are not tracked by Git; without `.gitkeep` files a forgery
+	publication that creates `records` before any key-recovery run would push
+	a tree with no root `runs/`, and the site sync would fail copying it.
+	"""
+	root = Path(root)
+	(root / "runs").mkdir(parents=True, exist_ok=True)
+	(root / "runs" / ".gitkeep").write_text("")
+	(root / "index.json").write_text(
+		json.dumps({"schema": KEY_RECOVERY_SCHEMA, "record": None, "runs": []}, indent=1) + "\n"
+	)
+	(root / "forgery" / "runs").mkdir(parents=True, exist_ok=True)
+	(root / "forgery" / "runs" / ".gitkeep").write_text("")
+	(root / "forgery" / "index.json").write_text(
+		json.dumps({"schema": SCHEMA, "record": None, "runs": []}, indent=1) + "\n"
+	)
+
+
 def fold(artifact, records, pr_path):
 	pr = load_json(pr_path, {})
 	index = load_index(records)
@@ -329,6 +358,8 @@ def main():
 	command, args = sys.argv[1], sys.argv[2:]
 	if command == "fold":
 		fold(Path(args[0]), Path(args[1]), Path(args[2]))
+	elif command == "init-orphan":
+		init_orphan(Path(args[0]))
 	else:
 		sys.exit(__doc__)
 
