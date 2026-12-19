@@ -51,7 +51,7 @@
   "basis_digest": "f85904ce43d8665c2c3cf8e10cb49764b0481a842e9320200a5852066d20b5b8",
   "smoke": false,
   "promoted": true,
-  "promotion": "pending",
+  "promotion": "done",
   "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50442355321"
  },
  "runs": [
@@ -106,7 +106,7 @@
    "basis_digest": "f85904ce43d8665c2c3cf8e10cb49764b0481a842e9320200a5852066d20b5b8",
    "smoke": false,
    "promoted": true,
-   "promotion": "pending",
+   "promotion": "done",
    "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50442355321"
   },
   {
