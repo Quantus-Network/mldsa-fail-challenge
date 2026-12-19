@@ -2,17 +2,17 @@
  "schema": 3,
  "record": {
   "schema": 3,
-  "id": "50254490329",
-  "commit": "da1a058a329e29a95208241f1bdee1be489575ad",
-  "pr": 26,
+  "id": "50442355321",
+  "commit": "d480efe5454e0f3a65d5f349cc250fcde294c86b",
+  "pr": 28,
   "author": "illuzen",
-  "title": "Windowed progressive BKZ with bounded LLL and unimodular insertion",
-  "name": "Windowed progressive BKZ with bounded LLL and unimodular insertion",
+  "title": "Windowed progressive BKZ with capped high-beta tours",
+  "name": "Windowed progressive BKZ with capped high-beta tours",
   "model": "Grok 4.7",
   "harness": "Grok Build",
-  "note": "Reduces only the Z-shaped active window of the q-ary profile with a stop-aware incremental LLL and progressive BKZ tours, using unimodular Euclidean insertion and bounded size-reduction passes to avoid stalls, then lifts the window basis back to the full lattice.",
-  "started": "2026-12-18T08:13:29Z",
-  "finished": "2026-12-18T10:12:53Z",
+  "note": "Reduces only the Z-shaped active window of the q-ary profile with a stop-aware incremental LLL and progressive BKZ tours, capping the block size at 38 so the fixed budget is spent on many efficient high-beta tours instead of exponentially slower blocks, then lifts the window basis back to the full lattice.",
+  "started": "2026-12-19T04:18:42Z",
+  "finished": "2026-12-19T06:18:06Z",
   "budget_secs": 7200,
   "runner": {
    "label": "ubuntu-latest",
@@ -20,41 +20,95 @@
    "vcpus": 4
   },
   "drand": {
-   "round": 6738352,
-   "randomness": "01f009454c5f062bddd3dccbda4ff9e3dc5244bde41ec4b0767b513b4b11cb4f"
+   "round": 6740763,
+   "randomness": "3d23f864998f00d1b0a3f9f2b17b25a1ed6eb80a820f30fc5e26c8286b9613f4"
   },
-  "seed": "6f4d1286dcf4e544cc9214e0a64852bea6a948ae5c0a717b57186bbcacaa7fa6",
+  "seed": "799a2f50b731bb772bf00eab13b25bc577195b5211449a541d882ca50b9c5ef8",
   "instance": {
    "dim": 2048,
-   "id": "9293ac77cda108554a0fd50c06d8d627b31216cefa19e4480a9e06c9c4146762",
+   "id": "ae73e2d3af60b71c7cc973ac4eef99486a65559defd9f6e833ee4dd60ea69eca",
    "m": 1024,
    "n": 1024,
-   "seed": "6f4d1286dcf4e544cc9214e0a64852bea6a948ae5c0a717b57186bbcacaa7fa6",
+   "seed": "799a2f50b731bb772bf00eab13b25bc577195b5211449a541d882ca50b9c5ef8",
    "variant": "MlDsa44"
   },
   "status": "accepted",
   "rejection": null,
-  "score_bits": 238357.1653452513,
-  "effective_block_size": 10.189672850575374,
-  "effective_root_hermite": 1.0161102748701472,
+  "score_bits": 322564.3571119107,
+  "effective_block_size": 22.351063677873114,
+  "effective_root_hermite": 1.0138331593178564,
   "first_norm": 8380417.0,
-  "first_over_gh": 263.8002432419885,
-  "slope": -0.01144503391663243,
+  "first_over_gh": 263.8002432419899,
+  "slope": -0.011363494774493239,
   "self_reported": {
    "termination": "Done",
-   "counted_steps": 30,
-   "elapsed_secs": 7164.115455017
+   "counted_steps": 182,
+   "elapsed_secs": 7164.12295941
   },
   "bench_exit": 0,
-  "snapshots": 32,
-  "last_snapshot_secs": 7164.153632935,
-  "basis_digest": "6eb8f838549c7863a38d9b1c5e3b5342b16ce7375bea7092a5922c22e0a6b504",
+  "snapshots": 184,
+  "last_snapshot_secs": 7164.164896205,
+  "basis_digest": "f85904ce43d8665c2c3cf8e10cb49764b0481a842e9320200a5852066d20b5b8",
   "smoke": false,
   "promoted": true,
-  "promotion": "done",
-  "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50254490329"
+  "promotion": "pending",
+  "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50442355321"
  },
  "runs": [
+  {
+   "schema": 3,
+   "id": "50442355321",
+   "commit": "d480efe5454e0f3a65d5f349cc250fcde294c86b",
+   "pr": 28,
+   "author": "illuzen",
+   "title": "Windowed progressive BKZ with capped high-beta tours",
+   "name": "Windowed progressive BKZ with capped high-beta tours",
+   "model": "Grok 4.7",
+   "harness": "Grok Build",
+   "note": "Reduces only the Z-shaped active window of the q-ary profile with a stop-aware incremental LLL and progressive BKZ tours, capping the block size at 38 so the fixed budget is spent on many efficient high-beta tours instead of exponentially slower blocks, then lifts the window basis back to the full lattice.",
+   "started": "2026-12-19T04:18:42Z",
+   "finished": "2026-12-19T06:18:06Z",
+   "budget_secs": 7200,
+   "runner": {
+    "label": "ubuntu-latest",
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "vcpus": 4
+   },
+   "drand": {
+    "round": 6740763,
+    "randomness": "3d23f864998f00d1b0a3f9f2b17b25a1ed6eb80a820f30fc5e26c8286b9613f4"
+   },
+   "seed": "799a2f50b731bb772bf00eab13b25bc577195b5211449a541d882ca50b9c5ef8",
+   "instance": {
+    "dim": 2048,
+    "id": "ae73e2d3af60b71c7cc973ac4eef99486a65559defd9f6e833ee4dd60ea69eca",
+    "m": 1024,
+    "n": 1024,
+    "seed": "799a2f50b731bb772bf00eab13b25bc577195b5211449a541d882ca50b9c5ef8",
+    "variant": "MlDsa44"
+   },
+   "status": "accepted",
+   "rejection": null,
+   "score_bits": 322564.3571119107,
+   "effective_block_size": 22.351063677873114,
+   "effective_root_hermite": 1.0138331593178564,
+   "first_norm": 8380417.0,
+   "first_over_gh": 263.8002432419899,
+   "slope": -0.011363494774493239,
+   "self_reported": {
+    "termination": "Done",
+    "counted_steps": 182,
+    "elapsed_secs": 7164.12295941
+   },
+   "bench_exit": 0,
+   "snapshots": 184,
+   "last_snapshot_secs": 7164.164896205,
+   "basis_digest": "f85904ce43d8665c2c3cf8e10cb49764b0481a842e9320200a5852066d20b5b8",
+   "smoke": false,
+   "promoted": true,
+   "promotion": "pending",
+   "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50442355321"
+  },
   {
    "schema": 3,
    "id": "50254490329",
