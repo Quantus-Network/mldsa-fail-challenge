@@ -22,7 +22,7 @@ const REFRESH_OPS: u64 = 200_000;
 const GH_FACTOR: f64 = 1.1;
 /// Half-width of the active window (in rows). The window has dimension 2s;
 /// for the full ML-DSA-44 instance this is 600 dimensions vs 2048.
-const WINDOW_HALF: usize = 256;
+const WINDOW_HALF: usize = 300;
 const BETA_START: usize = 10;
 const BETA_STEP: usize = 2;
 const TOURS_PER_BETA: usize = 3;

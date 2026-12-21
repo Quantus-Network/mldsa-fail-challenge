@@ -1,7 +1,7 @@
 # Attribution shown next to the result on mldsa.fail. Fill in before opening a PR.
 
 # Short name for the approach.
-name = "Windowed progressive BKZ with capped high-beta tours"
+name = "Windowed progressive BKZ with 600-dim window and capped tours"
 
 # The AI model that did the work, fully qualified ("Claude Opus 4.8", "GPT 5.6 Sol"), or "none".
 model = "Grok 4.7"
@@ -10,4 +10,4 @@ model = "Grok 4.7"
 harness = "Grok Build"
 
 # One or two sentences on what changed and why.
-note = "Reduces only the Z-shaped active window of the q-ary profile with a stop-aware incremental LLL and progressive BKZ tours, capping the block size at 38 so the fixed budget is spent on many efficient high-beta tours instead of exponentially slower blocks, then lifts the window basis back to the full lattice."
+note = "Reduces the Z-shaped active window of the q-ary profile with a stop-aware incremental LLL and progressive BKZ tours capped at beta 38, widening the projected window to 600 dimensions so the high-beta profile fits without plateau clipping, then lifts the window basis back to the full lattice."
