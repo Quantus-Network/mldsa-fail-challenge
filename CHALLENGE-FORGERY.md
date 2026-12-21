@@ -138,10 +138,12 @@ thing judged: nothing in your sandbox holds that stream. Return when
    anything else, holds a symlink or submodule under `forgery-submission/`, or
    alters `forgery-submission/Cargo.toml` is refused before anything is built.
    The result — the score, the derived public key, `z.bin` and the replayed
-   commit's hash — is posted as a run artifact, and a comment is left on the
-   pull request. An invalid candidate fails the run job, as in the key-recovery
-   track. The randomness that went into the key is not published. There is no
-   forgery records board yet, so nothing is promoted to `main`.
+   commit's hash — is posted as a run artifact, folded onto the forgery board
+   under `records/forgery/` on the `records` branch, and commented on the pull
+   request. An invalid candidate fails the run job, as in the key-recovery
+   track. The randomness that went into the key is not published. A new
+   standing record updates the board; this track does not yet promote a
+   winning submission to `main`.
 
 ## Dependencies and sandbox
 

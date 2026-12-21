@@ -47,11 +47,13 @@ keep it true when changing anything it describes.
  `publish`: records branch, promotion to `main`, PR comment, site dispatch),
  and `forgery` (maintainer dispatch on a PR head → trusted replay of its
  `forgery-submission/` onto `main` as one commit → sandboxed forgery run →
- trusted `forge-verify` → artifact; job `publish`: PR comment only — no
- intake and no records/`main` promotion yet, as there is no forgery board).
- `.github/scripts/publish.py` holds the key-recovery records logic.
-- Branch `records` – `index.json` and `runs/<run_id>.json`, written only by
-  `benchmark`'s `publish` job. The site reads it.
+ trusted `forge-verify` → artifact; job `publish`: folds into
+ `records/forgery/`, PR comment, site dispatch — no intake and no
+ promotion to `main` yet). `.github/scripts/publish.py` holds the
+ key-recovery records logic; `publish_forgery.py` holds the forgery board.
+- Branch `records` – key-recovery `index.json` and `runs/<run_id>.json`
+  (written by `benchmark`'s `publish` job) plus `forgery/index.json` and
+  `forgery/runs/` (written by `forgery`'s `publish` job). The site reads it.
 
 ## Working rules
 
