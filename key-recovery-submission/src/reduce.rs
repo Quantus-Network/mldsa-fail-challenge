@@ -401,6 +401,18 @@ pub fn sync(ws: &mut Workspace) {
 	ws.ensure(ws.dim());
 }
 
+/// Refresh the Householder GSO from row `from` onward. Rows before `from`
+/// and their reflectors must be unchanged since the last sync.
+pub fn sync_from(ws: &mut Workspace, from: usize) {
+	let d = ws.dim();
+	if from == 0 {
+		sync(ws);
+	} else {
+		ws.invalidate_from(from);
+		ws.ensure(d);
+	}
+}
+
 pub fn bkz_tour(
 	ws: &mut Workspace,
 	beta: usize,
@@ -414,6 +426,7 @@ pub fn bkz_tour(
 	use std::cmp::min;
 	let d = ws.dim();
 	let mut insertions = 0;
+	let mut touched = d;
 	for k in 0..d - 1 {
 		if stop() {
 			return None;
@@ -422,21 +435,26 @@ pub fn bkz_tour(
 		if !fast_lll(ws, k, k + n, delta, eta, refresh, stop) {
 			return None;
 		}
+		touched = touched.min(k);
 		if stop() {
 			return None;
 		}
 		let radius = block_radius_sq(ws, k, n, gh_factor);
 		if let Some((x, _)) = enumerate(ws, k, n, radius, stop) {
 			// Rotate the enumeration vector to the front of the block with
-			// unimodular row operations, refresh the GSO, and LLL-reduce the
-			// whole block with our stop-aware incremental LLL. This avoids
-			// the reference insert_lll's unbounded Householder retry loop.
+			// unimodular row operations, refresh the GSO from the first
+			// changed row, and LLL-reduce the whole block with our stop-aware
+			// incremental LLL. This avoids the reference insert_lll's
+			// unbounded Householder retry loop.
 			insert_euclid(ws, k, &x);
-			sync(ws);
+			touched = touched.min(k);
+			sync_from(ws, touched);
+			touched = d;
 			insertions += 1;
 			if !fast_lll(ws, k, k + n, delta, eta, refresh, stop) {
 				return None;
 			}
+			touched = k;
 			if stop() {
 				return None;
 			}

@@ -22,7 +22,7 @@ const REFRESH_OPS: u64 = 200_000;
 const GH_FACTOR: f64 = 1.1;
 /// Half-width of the active window (in rows). The window has dimension 2s;
 /// for the full ML-DSA-44 instance this is 600 dimensions vs 2048.
-const WINDOW_HALF: usize = 256;
+const WINDOW_HALF: usize = 288;
 const BETA_START: usize = 10;
 const BETA_STEP: usize = 2;
 const TOURS_PER_BETA: usize = 3;
@@ -192,8 +192,8 @@ impl Reducer for WindowReducer {
 				ctx.elapsed().as_secs_f64()
 			);
 			st.tours_at_beta += 1;
-			let stalled = gain_bits < 1.0 || st.tours_at_beta >= TOURS_PER_BETA;
 			let beta_cap = BETA_MAX.min(2 * st.s);
+			let stalled = gain_bits < 1.0 || st.tours_at_beta >= TOURS_PER_BETA;
 			if stalled && st.beta < beta_cap {
 				st.beta = (st.beta + BETA_STEP).min(beta_cap);
 				st.tours_at_beta = 0;
