@@ -28,7 +28,11 @@ const BETA_STEP: usize = 2;
 const TOURS_PER_BETA: usize = 3;
 /// Enumeration cost grows rapidly past this block size; keep repeating
 /// tours here instead of advancing into exponentially slower blocks.
-const BETA_MAX: usize = 38;
+const BETA_MAX: usize = 44;
+/// Above beta 38, advance only once a tour's gain falls below this floor;
+/// higher-beta tours take much longer, so we stay until the current block
+/// size is nearly converged before paying for a larger block.
+const HIGH_BETA_GAIN_FLOOR: f64 = 1400.0;
 
 pub fn reducer() -> impl Reducer {
 	WindowReducer { state: None }
@@ -192,9 +196,13 @@ impl Reducer for WindowReducer {
 				ctx.elapsed().as_secs_f64()
 			);
 			st.tours_at_beta += 1;
-			let stalled = gain_bits < 1.0 || st.tours_at_beta >= TOURS_PER_BETA;
 			let beta_cap = BETA_MAX.min(2 * st.s);
-			if stalled && st.beta < beta_cap {
+			let ready = if st.beta < 38 {
+				gain_bits < 1.0 || st.tours_at_beta >= TOURS_PER_BETA
+			} else {
+				st.tours_at_beta >= TOURS_PER_BETA && gain_bits < HIGH_BETA_GAIN_FLOOR
+			};
+			if ready && st.beta < beta_cap {
 				st.beta = (st.beta + BETA_STEP).min(beta_cap);
 				st.tours_at_beta = 0;
 			}
