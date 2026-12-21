@@ -1,0 +1,48 @@
+{
+ "schema": 3,
+ "id": "50765951211",
+ "commit": "e6871d48b089bb02187200c54b3f3f78aebb58e6",
+ "pr": 31,
+ "started": "2026-12-21T09:05:30Z",
+ "finished": "2026-12-21T11:04:54Z",
+ "budget_secs": 7200,
+ "runner": {
+  "label": "ubuntu-latest",
+  "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+  "vcpus": 4
+ },
+ "drand": {
+  "round": 6747096,
+  "randomness": "f7c2d1e5c9a3f442e569257c95011110fc1dbdf6cf5ad9e0d68317bdfc17723f"
+ },
+ "seed": "2764ffd57041ed4ff18c5166ca96f35bf71d1dec5f37ea099669b4e9cd806a7a",
+ "bench_exit": 0,
+ "smoke": false,
+ "run_url": "https://github.com/Quantus-Network/mldsa-fail-challenge/actions/runs/50765951211",
+ "author": "illuzen",
+ "title": "Windowed progressive BKZ with 576-dim window and suffix GSO sync",
+ "name": "Windowed progressive BKZ with 576-dim window and suffix GSO sync",
+ "model": "Grok 4.7",
+ "harness": "Grok Build",
+ "note": "Reduces a 576-dimensional active window of the q-ary profile with a stop-aware incremental LLL and progressive BKZ tours capped at beta 38. Refreshes GSO only from the first changed row and widens the window to support the beta-38 ramp, then lifts the basis back to the full lattice.",
+ "status": "rejected",
+ "instance": {
+  "dim": 2048,
+  "id": "1874cb560b99c3d1a2364f87737ddcac6a74707d214c19dd5e2b54723d0331da",
+  "m": 1024,
+  "n": 1024,
+  "seed": "2764ffd57041ed4ff18c5166ca96f35bf71d1dec5f37ea099669b4e9cd806a7a",
+  "variant": "MlDsa44"
+ },
+ "rejection": "entry (1310, 1) = 1149816124273 exceeds 2^40",
+ "snapshots": 74,
+ "last_snapshot_secs": 7164.25284778,
+ "basis_digest": "06013a8d65a0fbe8982a97dd809cd462285e3b7c1c655e07c4fe69e5e6c89426",
+ "self_reported": {
+  "termination": "Done",
+  "counted_steps": 72,
+  "elapsed_secs": 7164.207311946
+ },
+ "promoted": false,
+ "promotion": null
+}
