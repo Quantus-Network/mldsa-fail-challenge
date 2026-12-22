@@ -1,14 +1,16 @@
-//! Forgery-track submission using a fixed SHAKE prefix.
+//! Forgery-track submission using cached SHAKE prefixes and low-bit reuse.
 //!
 //! The commitment input is `mu || w1Encode(w1)` (832 bytes = 6 full SHAKE256
-//! blocks + 16 tail bytes). Keep the first 752 packed bytes fixed (all zero
-//! buckets) and vary only the last 16 bytes, which carry coefficients 235..255
-//! of the last polynomial. The SHAKE256 state after the first six blocks is
-//! cached; each candidate then needs one final permutation instead of seven.
+//! blocks + 16 tail bytes). Keep the first 752 packed bytes fixed (bucket 0)
+//! and vary only the last 16 bytes, which carry coefficients 235..255 of the
+//! last polynomial. The SHAKE256 state after the first six blocks is cached;
+//! each challenge then needs one final permutation instead of seven.
 //!
-//! The challenge still changes unpredictably with the 16-byte tail, so its
-//! SampleInBall polynomial and the solution z are effectively fresh. Only one
-//! of the four w polynomials is nonzero in the NTT solve.
+//! For a fixed `w1` and challenge, the low bits of `w` inside each bucket are
+//! still free. Varying them in the last polynomial gives many independent
+//! candidate `z` vectors for one challenge, each costing one polynomial NTT
+//! plus the solve. A candidate is rejected after the first output polynomial
+//! leaves the 256 coefficients to check; almost all candidates stop there.
 
 mod crypto;
 
@@ -24,11 +26,13 @@ pub fn forger(instance: &ForgeryInstance) -> impl Forger {
 }
 
 const TAIL_VALS: usize = 21;
+const DELTAS_PER_CHALLENGE: usize = 64;
+const DELTA_MASK: u64 = (1 << 17) - 1;
+const DELTA_BIAS: i64 = 65536;
 
 struct Precomp {
 	prefix: Shake,
 	inv: Vec<Option<[[i64; 4]; 4]>>,
-	// inv * t1s_hat per slot (4xN) and the inv column multiplying w3 (4xN)
 	m_t1: [[i64; N]; L],
 	inv3: [[i64; N]; L],
 }
@@ -37,7 +41,6 @@ impl Precomp {
 	#[inline]
 	fn make_tail(v: &[u8; TAIL_VALS]) -> [u8; 16] {
 		let mut t = [0u8; 16];
-		// group 58: fixed coeffs 232..234 are zero, variable coeff 235 is v0.
 		t[0] = v[0] << 2;
 		for g in 0..5 {
 			let a0 = v[1 + 4 * g];
@@ -52,39 +55,28 @@ impl Precomp {
 	}
 
 	#[inline]
-	fn write_w_poly3(v: &[u8; TAIL_VALS]) -> [i64; N] {
-		let mut p = [0i64; N];
-		for i in 0..TAIL_VALS {
-			p[235 + i] = (v[i] as i64) * (2 * GAMMA2);
-		}
-		p
-	}
-
-	fn solve_max(&self, v: &[u8; TAIL_VALS]) -> i64 {
-		if self.inv.iter().any(|m| m.is_none()) {
-			return i64::MAX;
-		}
-		let tail = Self::make_tail(v);
+	fn challenge_from_tail(&self, tail: &[u8; 16]) -> ([i64; N], [u8; CD]) {
 		let mut sh = self.prefix.clone();
-		sh.absorb(&tail);
+		sh.absorb(tail);
 		sh.finalize();
 		let mut challenge = [0u8; CD];
 		sh.squeeze(&mut challenge);
 		let mut c_hat = challenge_poly(&challenge);
 		ntt(&mut c_hat);
-		let mut w3 = Self::write_w_poly3(v);
-		ntt(&mut w3);
-		let mut z_hat = [[0i64; N]; L];
-		for s in 0..N {
-			let c = c_hat[s].rem_euclid(Q);
-			let wv = w3[s].rem_euclid(Q);
-			for j in 0..L {
-				z_hat[j][s] = (c * self.m_t1[j][s] + wv * self.inv3[j][s]).rem_euclid(Q);
-			}
-		}
+		(c_hat, challenge)
+	}
+
+	/// Evaluate one low-bit sample `w3` with the fixed challenge `c_hat`.
+	/// Stops after the first polynomial if it cannot beat `threshold`.
+	fn solve_delta(&self, c_hat: &[i64; N], w3: &[i64; N], threshold: i64) -> i64 {
+		let mut w3h = *w3;
+		ntt(&mut w3h);
+		let mut p = [0i64; N];
 		let mut mmax = 0i64;
 		for j in 0..L {
-			let mut p = z_hat[j];
+			for s in 0..N {
+				p[s] = (c_hat[s] * self.m_t1[j][s] + w3h[s] * self.inv3[j][s]).rem_euclid(Q);
+			}
 			intt(&mut p);
 			for r in 0..N {
 				let val = center(p[r]).abs();
@@ -92,35 +84,27 @@ impl Precomp {
 					mmax = val;
 				}
 			}
+			if mmax > threshold {
+				return mmax;
+			}
 		}
 		mmax
 	}
 
-	fn candidate(&self, v: &[u8; TAIL_VALS]) -> Candidate {
+	fn candidate(&self, v: &[u8; TAIL_VALS], w3: &[i64; N]) -> Candidate {
 		if self.inv.iter().any(|m| m.is_none()) {
 			return Candidate::zeros();
 		}
 		let tail = Self::make_tail(v);
-		let mut sh = self.prefix.clone();
-		sh.absorb(&tail);
-		sh.finalize();
-		let mut challenge = [0u8; CD];
-		sh.squeeze(&mut challenge);
-		let mut c_hat = challenge_poly(&challenge);
-		ntt(&mut c_hat);
-		let mut w3 = Self::write_w_poly3(v);
-		ntt(&mut w3);
-		let mut z_hat = [[0i64; N]; L];
-		for s in 0..N {
-			let c = c_hat[s].rem_euclid(Q);
-			let wv = w3[s].rem_euclid(Q);
-			for j in 0..L {
-				z_hat[j][s] = (c * self.m_t1[j][s] + wv * self.inv3[j][s]).rem_euclid(Q);
-			}
-		}
+		let (c_hat, challenge) = self.challenge_from_tail(&tail);
+		let mut w3h = *w3;
+		ntt(&mut w3h);
 		let mut coeffs = Vec::with_capacity(L * N);
 		for j in 0..L {
-			let mut p = z_hat[j];
+			let mut p = [0i64; N];
+			for s in 0..N {
+				p[s] = (c_hat[s] * self.m_t1[j][s] + w3h[s] * self.inv3[j][s]).rem_euclid(Q);
+			}
 			intt(&mut p);
 			for r in 0..N {
 				coeffs.push(center(p[r]));
@@ -134,6 +118,7 @@ struct ForgerImpl {
 	pre: Precomp,
 	best_max: i64,
 	best_v: [u8; TAIL_VALS],
+	best_w3: [i64; N],
 	have_best: bool,
 	rng: u64,
 }
@@ -191,7 +176,6 @@ impl ForgerImpl {
 				}
 			}
 		}
-		// Cache the SHAKE256 state after mu || 752 zero packed bytes.
 		let mut prefix = Shake::new(136);
 		prefix.absorb(&mu);
 		let zeros = [0u8; 752];
@@ -207,6 +191,7 @@ impl ForgerImpl {
 			pre: Precomp { prefix, inv, m_t1, inv3 },
 			best_max: i64::MAX,
 			best_v: [0u8; TAIL_VALS],
+			best_w3: [0i64; N],
 			have_best: false,
 			rng: seed,
 		}
@@ -225,7 +210,7 @@ impl ForgerImpl {
 
 impl Forger for ForgerImpl {
 	fn name(&self) -> String {
-		"cached-shake-tail-search".to_string()
+		"cached-shake-bucket-search".to_string()
 	}
 
 	fn step(&mut self, candidate: &mut Candidate, ctx: &StepContext) -> Step {
@@ -235,15 +220,18 @@ impl Forger for ForgerImpl {
 		let seeds: Vec<u64> = (0..threads).map(|t| self.seed_next(t as u64)).collect();
 		let pre = &self.pre;
 		let started = Instant::now();
-		let results: Vec<(i64, [u8; TAIL_VALS], u64)> = std::thread::scope(|scope| {
+		let results: Vec<(i64, [u8; TAIL_VALS], [i64; N], u64)> = std::thread::scope(|scope| {
 			let mut handles = Vec::with_capacity(threads);
 			for &seed in &seeds {
 				handles.push(scope.spawn(move || {
 					let mut rng = seed | 1;
-					let mut best = (i64::MAX, [0u8; TAIL_VALS]);
+					let mut best_max = i64::MAX;
+					let mut best_v = [0u8; TAIL_VALS];
+					let mut best_w3 = [0i64; N];
 					let mut v = [0u8; TAIL_VALS];
+					let mut w3 = [0i64; N];
 					let mut count = 0u64;
-					while started.elapsed() < slice && !ctx.should_stop() {
+					'outer: while started.elapsed() < slice && !ctx.should_stop() {
 						let mut bits = next_u64(&mut rng);
 						for i in 0..TAIL_VALS {
 							if i % 4 == 0 && i > 0 {
@@ -251,30 +239,58 @@ impl Forger for ForgerImpl {
 							}
 							v[i] = ((bits >> ((i % 4) * 16)) % 44) as u8;
 						}
-						let mmax = pre.solve_max(&v);
-						if mmax < best.0 {
-							best.0 = mmax;
-							best.1 = v;
-						}
-						count += 1;
-						if count & 255 == 0 && started.elapsed() >= slice {
-							break;
+						let tail = Precomp::make_tail(&v);
+						let (c_hat, _challenge) = pre.challenge_from_tail(&tail);
+						for _ in 0..DELTAS_PER_CHALLENGE {
+							let mut b = next_u64(&mut rng);
+							let mut bi = 0u32;
+							for r in 0..235 {
+								if bi == 3 {
+									b = next_u64(&mut rng);
+									bi = 0;
+								}
+								let delta = ((b >> (17 * bi)) & DELTA_MASK) as i64 - DELTA_BIAS;
+								bi += 1;
+								w3[r] = if delta < 0 { delta + Q } else { delta };
+							}
+							for r in 235..N {
+								if bi == 3 {
+									b = next_u64(&mut rng);
+									bi = 0;
+								}
+								let delta = ((b >> (17 * bi)) & DELTA_MASK) as i64 - DELTA_BIAS;
+								bi += 1;
+								let center = (v[r - 235] as i64) * (2 * GAMMA2);
+								let w = center + delta;
+								w3[r] = if w < 0 { w + Q } else { w };
+							}
+							let mmax = pre.solve_delta(&c_hat, &w3, best_max);
+							count += 1;
+							if mmax < best_max {
+								best_max = mmax;
+								best_v = v;
+								best_w3 = w3;
+							}
+							if started.elapsed() >= slice || ctx.should_stop() {
+								break 'outer;
+							}
 						}
 					}
-					(best.0, best.1, count)
+					(best_max, best_v, best_w3, count)
 				}));
 			}
 			handles.into_iter().map(|h| h.join().expect("search thread")).collect()
 		});
-		for (mmax, v, _count) in results {
+		for (mmax, v, w3, _count) in results {
 			if mmax < self.best_max {
 				self.best_max = mmax;
 				self.best_v = v;
+				self.best_w3 = w3;
 				self.have_best = true;
 			}
 		}
 		if self.have_best {
-			*candidate = self.pre.candidate(&self.best_v);
+			*candidate = self.pre.candidate(&self.best_v, &self.best_w3);
 		}
 		if ctx.should_stop() {
 			Step::Done
