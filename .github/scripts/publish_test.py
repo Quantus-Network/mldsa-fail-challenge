@@ -53,6 +53,7 @@ ABSENT = object()
 def artifact(
 	root, run_id, pull_request, score, bench_exit=0, sink_digest=DIGEST, sink=True,
 	infrastructure_failure=False, ran=True, report=None, subject=ABSENT, live_title="t",
+	head=None,
 ):
 	"""What the bench job uploads. `ran=False` leaves out everything the run step and the verifier write."""
 	art = root / f"artifact-{run_id}"
@@ -71,6 +72,8 @@ def artifact(
 		"smoke": False,
 		"run_url": f"http://example/runs/{run_id}",
 	}
+	if head is not None:
+		meta["head"] = head
 	if infrastructure_failure is not ABSENT:
 		meta["infrastructure_failure"] = infrastructure_failure
 	(art / "meta.json").write_text(json.dumps(meta))
@@ -100,7 +103,7 @@ def artifact(
 		subject = f"PR #{pull_request}: t\n"
 	if subject is not None:
 		(art / "subject.txt").write_text(subject)
-	# What `gh pr view` says when the run is published, hours after the label.
+	# What `gh pr view` says when the run is published, hours after dispatch.
 	pr_path = root / f"pr-{run_id}.json"
 	pr_path.write_text(json.dumps({"title": live_title, "author": {"login": "a"}}))
 	return art, pr_path
@@ -261,6 +264,7 @@ class SchemaMigration(RecordsCase):
 		decision = self.fold(2, 9, 1.0, bench_exit=1)
 		self.assertFalse(decision["promote"])
 		self.assertIsNone(decision["record_commit"])
+		self.assertIsNone(decision["record_pr"])
 		self.assertIsNone(decision["record_id"])
 		index = self.index()
 		self.assertEqual(index["schema"], 3)
@@ -329,12 +333,12 @@ class InfrastructureFailure(RecordsCase):
 		self.assertEqual(self.github.closed, [])
 		self.assertEqual(self.github.commands, [])
 
-	def test_its_comment_says_to_apply_the_run_label_again(self):
+	def test_its_comment_says_to_dispatch_benchmark_again(self):
 		comment = self.unrecorded(401, 20)["comment"]
 		self.assertIn("http://example/runs/401", comment)
 		self.assertIn("before the submission ran", comment)
 		self.assertIn("Nothing was recorded", comment)
-		self.assertIn("apply the `run` label again", comment)
+		self.assertIn("dispatch Benchmark again", comment)
 
 	def test_it_still_reports_the_pending_promotion_of_another_pull_request(self):
 		self.fold(402, 21, 100.0)
@@ -342,6 +346,16 @@ class InfrastructureFailure(RecordsCase):
 		self.assertTrue(decision["promote"])
 		self.assertEqual(decision["record_id"], "402")
 		self.assertEqual(decision["record_commit"], f"{402:040x}")
+		self.assertEqual(decision["record_pr"], 21)
+
+	def test_promotion_uses_the_dispatched_head_when_the_run_recorded_one(self):
+		head = "ab" * 20
+		decision = self.fold(405, 22, 100.0, head=head)
+		self.assertTrue(decision["promote"])
+		self.assertEqual(decision["record_commit"], head)
+		self.assertEqual(decision["record_pr"], 22)
+		self.assertEqual(self.index()["record"]["head"], head)
+		self.assertEqual(self.index()["record"]["commit"], f"{405:040x}")
 
 	def test_a_submission_that_did_not_build_is_still_a_failed_run(self):
 		"""No score and no sink, but the flag says the submission's own build is what failed."""
@@ -384,13 +398,13 @@ class InfrastructureFailure(RecordsCase):
 
 
 class DisplayText(RecordsCase):
-	"""Contestant text on the board: the title as it was when the label went on, and no free-form termination."""
+	"""Contestant text on the board: the title frozen at dispatch, and no free-form termination."""
 
 	def run_of(self, run_id):
 		return json.loads((self.records / "runs" / f"{run_id}.json").read_text())
 
-	def test_the_title_is_the_one_in_the_submission_commit(self):
-		self.fold(501, 15, 100.0, subject="PR #15: Faster BKZ tours\n", live_title="Edited after the label")
+	def test_the_title_is_the_one_frozen_at_dispatch(self):
+		self.fold(501, 15, 100.0, subject="PR #15: Faster BKZ tours\n", live_title="Edited after dispatch")
 		self.assertEqual(self.run_of(501)["title"], "Faster BKZ tours")
 		self.assertEqual(self.index()["runs"][0]["title"], "Faster BKZ tours")
 
@@ -408,7 +422,7 @@ class DisplayText(RecordsCase):
 		]
 		for run_id, subject in enumerate(subjects, start=510):
 			with self.subTest(subject=subject):
-				decision = self.fold(run_id, 15, 1.0, subject=subject, live_title="Edited after the label")
+				decision = self.fold(run_id, 15, 1.0, subject=subject, live_title="Edited after dispatch")
 				self.assertEqual(decision["status"], "accepted")
 				self.assertIsNone(self.run_of(run_id)["title"])
 
@@ -523,6 +537,7 @@ class BenchJobFlag(RecordsCase):
 		env = {
 			"COMMIT": "c" * 40, "PR": "7", "SECS": "60", "GITHUB_RUN_ID": "501",
 			"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r",
+			"RUNNER_TEMP": str(self.job),
 		}
 		given = {"PR_INPUT": "7", "RUNNER_LABEL": "stub", "SMOKE": "false"}
 		for key, value in step_env.items():

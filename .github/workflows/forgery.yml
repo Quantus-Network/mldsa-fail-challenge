@@ -7,13 +7,13 @@
 # relation, whether or not it is short enough to be a signature.
 #
 # Process matches the key-recovery track: sandboxed worker → host stream →
-# trusted sink → trusted verify → artifact → publish job that comments on the
-# PR. There is no forgery records board yet, so publish does not fold into
-# `records` or promote to `main`. There is no intake: a maintainer dispatches
-# this workflow, from main, on the pull request head they reviewed. The
-# workflow itself replays that head's forgery-submission/ onto main as a
-# single commit and scores that, so a submission may carry any number of
-# commits and the trusted crates built are always main's.
+# trusted sink → trusted verify → artifact → publish job that folds into
+# `records/forgery/`, comments on the PR and notifies the site. There is no
+# promotion to main yet. A maintainer dispatches this workflow, from main, on
+# the pull request head they reviewed. The workflow itself replays that head's
+# forgery-submission/ onto main as a single commit and scores that, so a
+# submission may carry any number of commits and the trusted crates built are
+# always main's. Smoke overrides exist only on workflow_call.
 #
 # Trust boundary: everything runs as the `runner` user except the build and
 # execution of `forge-worker`, the only binary that links the forgery
@@ -38,9 +38,6 @@ on:
       pr:
         description: Pull request number
         required: true
-      secs:
-        description: Budget override in seconds (smoke tests only)
-        default: ""
   # Lets a workflow on a feature branch exercise this one before it reaches
   # main, where workflow_dispatch becomes available. The caller must grant
   # the publish job's permissions even though that job is skipped for it;
@@ -105,12 +102,18 @@ jobs:
       - name: Replay the submission onto main
         id: replay
         run: |
-          git fetch --no-tags origin main "$COMMIT"
+          echo "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'
+          echo "$PR" | grep -Eq '^[0-9]+$'
+          git fetch --no-tags origin main
+          git fetch --no-tags origin "$COMMIT" || git fetch --no-tags origin "pull/$PR/head"
+          git cat-file -e "$COMMIT^{commit}"
           outside=$(git diff --no-renames --name-only "$(git merge-base origin/main "$COMMIT")" "$COMMIT" | grep -v '^forgery-submission/' || true)
           if [ -n "$outside" ]; then
             printf 'The submission changes files outside forgery-submission/:\n%s\n' "$outside"
             exit 1
           fi
+          test -z "$(git ls-tree -r "$COMMIT" forgery-submission | awk '$1 != "100644" && $1 != "100755"')"
+          git diff --quiet origin/main "$COMMIT" -- forgery-submission/Cargo.toml
           git checkout -q --detach origin/main
           git rm -r -q forgery-submission
           git checkout "$COMMIT" -- forgery-submission
