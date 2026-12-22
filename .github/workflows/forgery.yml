@@ -440,7 +440,7 @@ jobs:
         run: |
           pr=$(jq -r .pr artifact/meta.json)
           gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author > pr.json
-          python3 .github/scripts/publish_forgery.py fold artifact records/forgery pr.json > decision.json
+          python3 .github/scripts/publish_forgery.py fold artifact records/forgery pr.json "${{ vars.FORGERY_RECORD_MARGIN || '10000' }}" > decision.json
           jq . decision.json
           {
             echo "pr=$pr"
