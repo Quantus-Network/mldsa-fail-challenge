@@ -6,7 +6,7 @@
 `fold` writes `runs/<run_id>.json` (everything, including the Gram–Schmidt
 profile) and rewrites `index.json` (one summary per run, newest first, plus
 the current record), then prints a JSON decision for the workflow: whether a
-promotion to `main` is pending, for which commit, and the markdown to post on
+promotion to `main` is pending, for which commit and pull request, and the markdown to post on
 the pull request. A new record is written with `promotion: "pending"`;
 `mark-promoted` flips it to `"done"` once `main` holds the submission, so a
 failed push is retried by the next run rather than silently forgotten.
@@ -299,6 +299,7 @@ def decide(index, status, note):
 		"status": status,
 		"promote": pending,
 		"record_commit": (record.get("head") or record["commit"]) if pending else None,
+		"record_pr": record["pr"] if pending else None,
 		"record_id": record["id"] if pending else None,
 		"comment": note,
 	}

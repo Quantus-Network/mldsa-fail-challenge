@@ -177,7 +177,7 @@ the record only if it beats the standing score by more than the promotion
 margin (`PROMOTION_MARGIN_BITS`, a repository variable: 10000 bits). Three
 full 7200 s Progressive BKZ runs, block sizes 10 through 60, spread by 9645
 bits (`score_bits` max − min) on the reference runner. Smoke-test runs with a
-reduced budget or instance are recorded but never ranked. Runs are recorded
+reduced budget or instance are not published and never ranked. Runs are recorded
 once: re-running a benchmark attempt does not change what was recorded for
 that run.
 

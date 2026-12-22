@@ -96,20 +96,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Freeze the title before the long run, so a later edit cannot rename
+      # the board entry. Bounded.
+      - name: Capture the pull request title
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title --jq .title 2>/dev/null || true)
+          if [ -n "$title" ] && [ "${#title}" -le 2000 ]; then
+            printf 'PR #%s: %s\n' "$PR" "$title" > "$RUNNER_TEMP/subject.txt"
+          fi
+
       # The dispatched commit is a pull request head with whatever history the
       # contestant gave it. Nothing of it is checked out or executed: only its
       # key-recovery-submission/ tree is read from the object store and replayed
       # onto main as one commit, which is what gets built and scored, so every
       # trusted crate is main's. A head that changes anything else is refused.
+      # The tree is checked before checkout, so a symlink or submodule never
+      # lands in the working tree.
       - name: Replay the submission onto main
         id: replay
         run: |
-          git fetch --no-tags origin main "$COMMIT"
+          echo "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'
+          echo "$PR" | grep -Eq '^[0-9]+$'
+          git fetch --no-tags origin main
+          git fetch --no-tags origin "$COMMIT" || git fetch --no-tags origin "pull/$PR/head"
+          git cat-file -e "$COMMIT^{commit}"
           outside=$(git diff --no-renames --name-only "$(git merge-base origin/main "$COMMIT")" "$COMMIT" | grep -v '^key-recovery-submission/' || true)
           if [ -n "$outside" ]; then
             printf 'The submission changes files outside key-recovery-submission/:\n%s\n' "$outside"
             exit 1
           fi
+          test -z "$(git ls-tree -r "$COMMIT" key-recovery-submission | awk '$1 != "100644" && $1 != "100755"')"
+          git diff --quiet origin/main "$COMMIT" -- key-recovery-submission/Cargo.toml
           git checkout -q --detach origin/main
           git rm -r -q key-recovery-submission
           git checkout "$COMMIT" -- key-recovery-submission
@@ -359,7 +378,6 @@ jobs:
           BUILD_COMPILED: ${{ steps.build.outputs.compiled }}
           RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
           SMOKE: ${{ inputs.n != '' || inputs.secs != '' }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p trusted
           # The build step also ends what the build left running, as root;
@@ -397,11 +415,9 @@ jobs:
           if git cat-file -e "$toml" 2>/dev/null && [ "$(git cat-file -s "$toml")" -le 65536 ]; then
             git cat-file blob "$toml" > trusted/SUBMISSION.toml
           fi
-          # The pull request title at dispatch, written as `PR #<n>: <title>`
-          # so publication can freeze it. Bounded.
-          title=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title --jq .title 2>/dev/null || true)
-          if [ -n "$title" ] && [ "${#title}" -le 2000 ]; then
-            printf 'PR #%s: %s\n' "$PR" "$title" > trusted/subject.txt
+          # The title frozen at the start of the job.
+          if [ -s "$RUNNER_TEMP/subject.txt" ]; then
+            cp "$RUNNER_TEMP/subject.txt" trusted/subject.txt
           fi
           if [ -s trusted/score.json ]; then
             {
@@ -477,6 +493,7 @@ jobs:
             echo "pr=$pr"
             echo "promote=$(jq -r .promote decision.json)"
             echo "record_commit=$(jq -r .record_commit decision.json)"
+            echo "record_pr=$(jq -r .record_pr decision.json)"
             echo "record_id=$(jq -r .record_id decision.json)"
           } >> "$GITHUB_OUTPUT"
           # A rerun after a failed promotion folds the same artifact to the
@@ -495,9 +512,10 @@ jobs:
         env:
           COMMIT: ${{ steps.fold.outputs.record_commit }}
           RECORD_ID: ${{ steps.fold.outputs.record_id }}
-          PR: ${{ steps.fold.outputs.pr }}
+          RECORD_PR: ${{ steps.fold.outputs.record_pr }}
         run: |
-          git fetch --no-tags origin main "$COMMIT" || git fetch --no-tags origin "pull/$PR/head"
+          git fetch --no-tags origin main
+          git fetch --no-tags origin "$COMMIT" || git fetch --no-tags origin "pull/$RECORD_PR/head"
           git cat-file -e "$COMMIT^{commit}"
           if [ "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2 ] \
             && git merge-base --is-ancestor "$COMMIT^" origin/main \

@@ -264,6 +264,7 @@ class SchemaMigration(RecordsCase):
 		decision = self.fold(2, 9, 1.0, bench_exit=1)
 		self.assertFalse(decision["promote"])
 		self.assertIsNone(decision["record_commit"])
+		self.assertIsNone(decision["record_pr"])
 		self.assertIsNone(decision["record_id"])
 		index = self.index()
 		self.assertEqual(index["schema"], 3)
@@ -345,12 +346,14 @@ class InfrastructureFailure(RecordsCase):
 		self.assertTrue(decision["promote"])
 		self.assertEqual(decision["record_id"], "402")
 		self.assertEqual(decision["record_commit"], f"{402:040x}")
+		self.assertEqual(decision["record_pr"], 21)
 
 	def test_promotion_uses_the_dispatched_head_when_the_run_recorded_one(self):
 		head = "ab" * 20
 		decision = self.fold(405, 22, 100.0, head=head)
 		self.assertTrue(decision["promote"])
 		self.assertEqual(decision["record_commit"], head)
+		self.assertEqual(decision["record_pr"], 22)
 		self.assertEqual(self.index()["record"]["head"], head)
 		self.assertEqual(self.index()["record"]["commit"], f"{405:040x}")
 
@@ -534,8 +537,9 @@ class BenchJobFlag(RecordsCase):
 		env = {
 			"COMMIT": "c" * 40, "PR": "7", "SECS": "60", "GITHUB_RUN_ID": "501",
 			"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r",
+			"RUNNER_TEMP": str(self.job),
 		}
-		given = {"PR_INPUT": "7", "RUNNER_LABEL": "stub", "SMOKE": "false", "GH_TOKEN": "stub"}
+		given = {"PR_INPUT": "7", "RUNNER_LABEL": "stub", "SMOKE": "false"}
 		for key, value in step_env.items():
 			expression = re.fullmatch(r"\$\{\{ (steps\.\w+\.(?:outcome|outputs\.\w+)) \}\}", value)
 			if key in given:
