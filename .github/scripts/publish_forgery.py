@@ -1,6 +1,6 @@
 """Maintains the forgery board on the records branch.
 
-    publish_forgery.py fold ARTIFACT_DIR FORGERY_RECORDS_DIR PR_JSON
+    publish_forgery.py fold ARTIFACT_DIR FORGERY_RECORDS_DIR PR_JSON [RECORD_MARGIN]
     publish_forgery.py init-orphan RECORDS_ROOT
 
 `fold` writes `runs/<run_id>.json` and rewrites `index.json` under the
@@ -165,18 +165,32 @@ def summary(run):
 	return {k: run.get(k) for k in SUMMARY_FIELDS}
 
 
-def beats(run, record):
-	"""Lower excess_inf wins; equal excess_inf broken by lower excess_l1."""
+DEFAULT_RECORD_MARGIN = 10000
+
+
+def beats(run, record, margin=DEFAULT_RECORD_MARGIN):
+	"""Return whether a run takes the standing record.
+
+	Valid signatures outrank non-signatures. Within a tier, a run must improve
+	excess_inf by at least `margin`; equal excess_inf is still broken by lower
+	excess_l1 so exact ties do not churn on excess_inf alone.
+	"""
 	if run["status"] != "accepted" or run["smoke"] or run["forge_exit"] != 0:
 		return False
 	if record is None:
 		return True
-	a = (run["excess_inf"], run["excess_l1"])
-	b = (record["excess_inf"], record["excess_l1"])
-	return a < b
+	run_valid = bool(run.get("valid_signature"))
+	record_valid = bool(record.get("valid_signature"))
+	if run_valid != record_valid:
+		return run_valid
+	a_inf, a_l1 = run["excess_inf"], run["excess_l1"]
+	b_inf, b_l1 = record["excess_inf"], record["excess_l1"]
+	if a_inf <= b_inf - margin:
+		return True
+	return a_inf == b_inf and a_l1 < b_l1
 
 
-def comment(run, record_before, new_record):
+def comment(run, record_before, new_record, margin=DEFAULT_RECORD_MARGIN):
 	if run["status"] == "failed":
 		return f"The forgery run [failed]({run['run_url']}); see the job log."
 	if run["status"] == "rejected":
@@ -205,9 +219,22 @@ def comment(run, record_before, new_record):
 	if run["smoke"]:
 		lines.append("Smoke-test run (budget overridden): recorded, never ranked.")
 	elif new_record:
-		lines.append("**New forgery record.** The board is updated; this track does not yet promote to `main`.")
+		lines.append(f"**New forgery record.** Cleared the {margin}-excess record margin; the board is updated (this track does not yet promote to `main`).")
 	else:
-		lines.append("Not a new record; the run is on the forgery board.")
+		improved = (
+			run["status"] == "accepted"
+			and run.get("excess_inf") is not None
+			and record_before is not None
+			and record_before.get("excess_inf") is not None
+			and run.get("valid_signature") == record_before.get("valid_signature")
+			and run["excess_inf"] < record_before["excess_inf"]
+		)
+		if improved:
+			lines.append(
+				f"Not a new record: excess_inf improved, but by less than the {margin}-excess record margin. The run is on the forgery board."
+			)
+		else:
+			lines.append("Not a new record; the run is on the forgery board.")
 	lines.append(f"\n[Run log and artifacts]({run['run_url']}).")
 	return "\n".join(lines)
 
@@ -317,7 +344,7 @@ def init_orphan(root):
 	)
 
 
-def fold(artifact, records, pr_path):
+def fold(artifact, records, pr_path, margin=DEFAULT_RECORD_MARGIN):
 	pr = load_json(pr_path, {})
 	index = load_index(records)
 	meta = load_json(artifact / "meta.json")
@@ -335,7 +362,7 @@ def fold(artifact, records, pr_path):
 		write_records(records, index)
 	else:
 		run = load_run(artifact, pr)
-		new_record = beats(run, record_before)
+		new_record = beats(run, record_before, margin)
 		if new_record:
 			run["promoted"] = True
 			# No main promotion yet: settle the flag so the site shows a standing record.
@@ -346,7 +373,7 @@ def fold(artifact, records, pr_path):
 
 	decision = decide(
 		run["status"],
-		comment(run, record_before, new_record) if stored is None
+		comment(run, record_before, new_record, margin) if stored is None
 		else f"Run {run_id} was already recorded; this publication did not change it.",
 	)
 	push_records(records, f"Forgery run {os.environ.get('RUN_ID', run_id)}: PR #{run.get('pr')}, {run['status']}")
@@ -357,7 +384,10 @@ def fold(artifact, records, pr_path):
 def main():
 	command, args = sys.argv[1], sys.argv[2:]
 	if command == "fold":
-		fold(Path(args[0]), Path(args[1]), Path(args[2]))
+		margin = int(args[3]) if len(args) > 3 else DEFAULT_RECORD_MARGIN
+		if margin < 0:
+			sys.exit("record margin must be non-negative")
+		fold(Path(args[0]), Path(args[1]), Path(args[2]), margin)
 	elif command == "init-orphan":
 		init_orphan(Path(args[0]))
 	else:

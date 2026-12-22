@@ -141,9 +141,13 @@ thing judged: nothing in your sandbox holds that stream. Return when
    commit's hash — is posted as a run artifact, folded onto the forgery board
    under `records/forgery/` on the `records` branch, and commented on the pull
    request. An invalid candidate fails the run job, as in the key-recovery
-   track. The randomness that went into the key is not published. A new
-   standing record updates the board; this track does not yet promote a
-   winning submission to `main`.
+   track. The randomness that went into the key is not published. A valid
+   signature always outranks a non-signature. Otherwise a new standing record
+   must improve `excess_inf` by more than the record margin, 10000 by default
+   (`FORGERY_RECORD_MARGIN`, a repository variable): repeated runs of the same
+   submission vary by a few thousand even with fresh keys, and smaller gains
+   are still recorded on the board without replacing the record. This track
+   does not yet promote a winning submission to `main`.
 
 ## Dependencies and sandbox
 

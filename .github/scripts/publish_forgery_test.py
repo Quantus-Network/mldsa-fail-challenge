@@ -149,12 +149,33 @@ class RecordsCase(unittest.TestCase):
 		self.assertEqual(self.gh.closed, [10])
 
 	def test_lower_excess_takes_record(self):
-		self.fold(artifact(self.root, 1, 10, excess_inf=100))
-		self.fold(artifact(self.root, 2, 11, excess_inf=50))
+		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
+		self.fold(artifact(self.root, 2, 11, excess_inf=50000))
 		index = self.index()
 		self.assertEqual(index["record"]["id"], "2")
 		self.assertEqual(index["runs"][0]["id"], "2")
 		self.assertEqual(len(index["runs"]), 2)
+
+	def test_lower_excess_within_margin_does_not_take_record(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
+		decision = self.fold(artifact(self.root, 2, 11, excess_inf=90001))
+		self.assertEqual(self.index()["record"]["id"], "1")
+		self.assertIn("less than the 10000-excess record margin", decision["comment"])
+
+	def test_lower_excess_clearing_margin_takes_record(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
+		self.fold(artifact(self.root, 2, 11, excess_inf=90000))
+		self.assertEqual(self.index()["record"]["id"], "2")
+
+	def test_valid_signature_outranks_excess(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=1000, valid_signature=False))
+		self.fold(artifact(self.root, 2, 11, excess_inf=2000, valid_signature=True))
+		self.assertEqual(self.index()["record"]["id"], "2")
+
+	def test_invalid_signature_does_not_replace_valid(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=0, valid_signature=True))
+		self.fold(artifact(self.root, 2, 11, excess_inf=0, excess_l1=0, valid_signature=False))
+		self.assertEqual(self.index()["record"]["id"], "1")
 
 	def test_tie_break_on_excess_l1(self):
 		self.fold(artifact(self.root, 1, 10, excess_inf=50, excess_l1=200))
