@@ -120,7 +120,7 @@ class RecordsCase(unittest.TestCase):
 		subprocess.run = real_run
 		self.tmp.cleanup()
 
-	def fold(self, art, pr=None):
+	def fold(self, art, pr=None, margin=publish.DEFAULT_RECORD_MARGIN):
 		pr_path = self.root / "pr.json"
 		pr_path.write_text(json.dumps(pr or {"author": {"login": "alice"}}))
 		out = self.root / "decision.json"
@@ -129,7 +129,7 @@ class RecordsCase(unittest.TestCase):
 		import contextlib
 		buf = io.StringIO()
 		with contextlib.redirect_stdout(buf):
-			publish.fold(art, self.forgery, pr_path)
+			publish.fold(art, self.forgery, pr_path, margin)
 		out.write_text(buf.getvalue())
 		return json.loads(buf.getvalue())
 
@@ -146,6 +146,7 @@ class RecordsCase(unittest.TestCase):
 		self.assertEqual(index["record"]["promotion"], "done")
 		self.assertFalse(decision["promote"])
 		self.assertIn("New forgery record", decision["comment"])
+		self.assertNotIn("record margin", decision["comment"])
 		self.assertEqual(self.gh.closed, [10])
 
 	def test_lower_excess_takes_record(self):
@@ -160,16 +161,31 @@ class RecordsCase(unittest.TestCase):
 		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
 		decision = self.fold(artifact(self.root, 2, 11, excess_inf=90001))
 		self.assertEqual(self.index()["record"]["id"], "1")
-		self.assertIn("less than the 10000-excess record margin", decision["comment"])
+		self.assertIn("not by more than the 10000-excess record margin", decision["comment"])
+
+	def test_exact_margin_improvement_does_not_take_record(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
+		decision = self.fold(artifact(self.root, 2, 11, excess_inf=90000))
+		self.assertEqual(self.index()["record"]["id"], "1")
+		self.assertIn("not by more than the 10000-excess record margin", decision["comment"])
 
 	def test_lower_excess_clearing_margin_takes_record(self):
 		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
-		self.fold(artifact(self.root, 2, 11, excess_inf=90000))
+		decision = self.fold(artifact(self.root, 2, 11, excess_inf=89999))
 		self.assertEqual(self.index()["record"]["id"], "2")
+		self.assertIn("New forgery record", decision["comment"])
+		self.assertNotIn("record margin", decision["comment"])
 
 	def test_valid_signature_outranks_excess(self):
-		self.fold(artifact(self.root, 1, 10, excess_inf=1000, valid_signature=False))
-		self.fold(artifact(self.root, 2, 11, excess_inf=2000, valid_signature=True))
+		self.fold(artifact(self.root, 1, 10, excess_inf=5000, valid_signature=False))
+		decision = self.fold(artifact(self.root, 2, 11, excess_inf=0, excess_l1=0, valid_signature=True))
+		self.assertEqual(self.index()["record"]["id"], "2")
+		self.assertIn("New forgery record", decision["comment"])
+		self.assertNotIn("record margin", decision["comment"])
+
+	def test_valid_signature_replaces_zero_excess_non_signature(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=0, excess_l1=0, valid_signature=False))
+		self.fold(artifact(self.root, 2, 11, excess_inf=0, excess_l1=0, valid_signature=True))
 		self.assertEqual(self.index()["record"]["id"], "2")
 
 	def test_invalid_signature_does_not_replace_valid(self):
@@ -177,10 +193,33 @@ class RecordsCase(unittest.TestCase):
 		self.fold(artifact(self.root, 2, 11, excess_inf=0, excess_l1=0, valid_signature=False))
 		self.assertEqual(self.index()["record"]["id"], "1")
 
-	def test_tie_break_on_excess_l1(self):
-		self.fold(artifact(self.root, 1, 10, excess_inf=50, excess_l1=200))
-		self.fold(artifact(self.root, 2, 11, excess_inf=50, excess_l1=100))
+	def test_equal_excess_inf_with_better_l1_does_not_take_record_when_margin_positive(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=100000, excess_l1=500000))
+		self.fold(artifact(self.root, 2, 11, excess_inf=100000, excess_l1=499999))
+		self.assertEqual(self.index()["record"]["id"], "1")
+
+	def test_zero_margin_keeps_excess_l1_tie_break(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=50, excess_l1=200), margin=0)
+		self.fold(artifact(self.root, 2, 11, excess_inf=50, excess_l1=100), margin=0)
 		self.assertEqual(self.index()["record"]["id"], "2")
+
+	def test_zero_margin_does_not_replace_equal_or_worse_scores(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=50, excess_l1=100), margin=0)
+		self.fold(artifact(self.root, 2, 11, excess_inf=50, excess_l1=100), margin=0)
+		self.fold(artifact(self.root, 3, 12, excess_inf=50, excess_l1=200), margin=0)
+		self.assertEqual(self.index()["record"]["id"], "1")
+
+	def test_zero_margin_duplicate_valid_signature_does_not_replace_record(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=0, excess_l1=0, valid_signature=True), margin=0)
+		self.fold(artifact(self.root, 2, 11, excess_inf=0, excess_l1=0, valid_signature=True), margin=0)
+		self.assertEqual(self.index()["record"]["id"], "1")
+
+	def test_nonzero_forge_exit_comment_does_not_blame_the_margin(self):
+		self.fold(artifact(self.root, 1, 10, excess_inf=100000))
+		decision = self.fold(artifact(self.root, 2, 11, excess_inf=1, forge_exit=1))
+		self.assertEqual(self.index()["record"]["id"], "1")
+		self.assertIn("Not a new record; the run is on the forgery board.", decision["comment"])
+		self.assertNotIn("record margin", decision["comment"])
 
 	def test_worse_run_does_not_take_record(self):
 		self.fold(artifact(self.root, 1, 10, excess_inf=50))

@@ -172,8 +172,8 @@ def beats(run, record, margin=DEFAULT_RECORD_MARGIN):
 	"""Return whether a run takes the standing record.
 
 	Valid signatures outrank non-signatures. Within a tier, a run must improve
-	excess_inf by at least `margin`; equal excess_inf is still broken by lower
-	excess_l1 so exact ties do not churn on excess_inf alone.
+	excess_inf by more than `margin`. When `margin` is 0, equal excess_inf is
+	still broken by lower excess_l1.
 	"""
 	if run["status"] != "accepted" or run["smoke"] or run["forge_exit"] != 0:
 		return False
@@ -185,9 +185,9 @@ def beats(run, record, margin=DEFAULT_RECORD_MARGIN):
 		return run_valid
 	a_inf, a_l1 = run["excess_inf"], run["excess_l1"]
 	b_inf, b_l1 = record["excess_inf"], record["excess_l1"]
-	if a_inf <= b_inf - margin:
+	if a_inf < b_inf - margin:
 		return True
-	return a_inf == b_inf and a_l1 < b_l1
+	return margin == 0 and a_inf == b_inf and a_l1 < b_l1
 
 
 def comment(run, record_before, new_record, margin=DEFAULT_RECORD_MARGIN):
@@ -219,19 +219,21 @@ def comment(run, record_before, new_record, margin=DEFAULT_RECORD_MARGIN):
 	if run["smoke"]:
 		lines.append("Smoke-test run (budget overridden): recorded, never ranked.")
 	elif new_record:
-		lines.append(f"**New forgery record.** Cleared the {margin}-excess record margin; the board is updated (this track does not yet promote to `main`).")
+		lines.append("**New forgery record.** The board is updated; this track does not yet promote to `main`.")
 	else:
-		improved = (
+		below_margin = (
 			run["status"] == "accepted"
+			and run.get("forge_exit") == 0
 			and run.get("excess_inf") is not None
 			and record_before is not None
 			and record_before.get("excess_inf") is not None
-			and run.get("valid_signature") == record_before.get("valid_signature")
+			and bool(run.get("valid_signature")) == bool(record_before.get("valid_signature"))
 			and run["excess_inf"] < record_before["excess_inf"]
+			and run["excess_inf"] >= record_before["excess_inf"] - margin
 		)
-		if improved:
+		if below_margin:
 			lines.append(
-				f"Not a new record: excess_inf improved, but by less than the {margin}-excess record margin. The run is on the forgery board."
+				f"Not a new record: excess_inf improved, but not by more than the {margin}-excess record margin. The run is on the forgery board."
 			)
 		else:
 			lines.append("Not a new record; the run is on the forgery board.")

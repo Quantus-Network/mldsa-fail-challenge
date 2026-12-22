@@ -66,7 +66,8 @@ With `B = γ₁ − β`, using the ML-DSA-44 constants from the repo
 
 - **`excess_inf = max_i max(0, |z_i| − B)`** — the ranking metric, lower is
   better.
-- **`excess_l1 = Σ_i max(0, |z_i| − B)`** — the tie-break, lower is better.
+- **`excess_l1 = Σ_i max(0, |z_i| − B)`** — the tie-break when the record
+  margin is 0, lower is better.
 - **`over_count = #{ i : |z_i| > B }`** — recorded, never ranked.
 
 ### The `B` boundary
@@ -146,7 +147,8 @@ thing judged: nothing in your sandbox holds that stream. Return when
    must improve `excess_inf` by more than the record margin, 10000 by default
    (`FORGERY_RECORD_MARGIN`, a repository variable): repeated runs of the same
    submission vary by a few thousand even with fresh keys, and smaller gains
-   are still recorded on the board without replacing the record. This track
+   are still recorded on the board without replacing the record. When the
+   margin is 0, equal `excess_inf` is broken by lower `excess_l1`. This track
    does not yet promote a winning submission to `main`.
 
 ## Dependencies and sandbox
