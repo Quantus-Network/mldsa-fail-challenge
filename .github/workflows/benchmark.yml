@@ -1,4 +1,10 @@
-# Runs one submission commit for the fixed budget and verifies what it left.
+# Runs one key-recovery submission for the fixed budget and verifies what it left.
+#
+# A maintainer dispatches this workflow from main with the pull request number
+# and the head they reviewed. The workflow does not check out or run that
+# commit: it reads its key-recovery-submission/ tree, replays it onto the
+# current main as one commit of its own, and builds and scores that, so every
+# trusted crate is main's. Smoke overrides exist only on workflow_call.
 #
 # Trust boundary: everything in this job runs as the `runner` user except the
 # build and execution of `bench-worker`, which is the only binary that links
@@ -12,30 +18,20 @@
 # to agree on its digest. Nothing the sandboxed process prints or writes
 # affects the score: it holds no descriptor but its pipes to the host.
 #
-# Publication is the second job of this workflow rather than a workflow_run
-# listener: GitHub suppresses workflow_run events for runs dispatched with
-# GITHUB_TOKEN, which is how intake dispatches this one. The job has its own
-# token and VM; it never touches contestant code, only the artifact.
+# Publication is the second job of this workflow. The job has its own token
+# and VM; it never touches contestant code, only the artifact. A branch
+# exercising this file through workflow_call skips publish.
 name: Benchmark
 
 on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Submission commit (on a submissions/pr-<n>-<sha> branch)
+        description: Pull request head to run; only its key-recovery-submission/ is taken
         required: true
       pr:
         description: Pull request number
         required: true
-      secs:
-        description: Budget override in seconds (smoke tests only)
-        default: ""
-      n:
-        description: Instance n override (smoke tests only)
-        default: ""
-      m:
-        description: Instance m override (smoke tests only)
-        default: ""
   # Lets a workflow on a feature branch exercise this one before it reaches
   # main, where workflow_dispatch becomes available. The caller must grant
   # the publish job's permissions even though that job is skipped for it;
@@ -91,24 +87,47 @@ jobs:
     concurrency:
       group: benchmark
       queue: max
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
-      # One commit on top of main touching only key-recovery-submission/, holding only
-      # regular files: no symlinks or submodules that could point the build or
-      # the metadata copy at something outside the submission. Its
-      # key-recovery-submission/Cargo.toml must be main's, which forbids build scripts.
+      # The dispatched commit is a pull request head with whatever history the
+      # contestant gave it. Nothing of it is checked out or executed: only its
+      # key-recovery-submission/ tree is read from the object store and replayed
+      # onto main as one commit, which is what gets built and scored, so every
+      # trusted crate is main's. A head that changes anything else is refused.
+      - name: Replay the submission onto main
+        id: replay
+        run: |
+          git fetch --no-tags origin main "$COMMIT"
+          outside=$(git diff --no-renames --name-only "$(git merge-base origin/main "$COMMIT")" "$COMMIT" | grep -v '^key-recovery-submission/' || true)
+          if [ -n "$outside" ]; then
+            printf 'The submission changes files outside key-recovery-submission/:\n%s\n' "$outside"
+            exit 1
+          fi
+          git checkout -q --detach origin/main
+          git rm -r -q key-recovery-submission
+          git checkout "$COMMIT" -- key-recovery-submission
+          git add -A key-recovery-submission
+          git -c user.name=mldsa.fail -c user.email=mldsa.fail@users.noreply.github.com \
+            commit -q -m "PR #$PR: key-recovery submission $COMMIT replayed onto main $(git rev-parse --short origin/main)"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # What is about to be built, checked on its own: one commit on top of
+      # main touching only key-recovery-submission/, holding only regular files (no
+      # symlinks or submodules that could point the build or the metadata copy
+      # at something outside the submission), with main's
+      # key-recovery-submission/Cargo.toml, which forbids build scripts.
       - name: Check this is a submission commit
         run: |
-          git fetch --no-tags origin main
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
-          parent=$(git rev-parse HEAD^)
-          git merge-base --is-ancestor "$parent" origin/main
-          test -z "$(git diff --no-renames --name-only "$parent" HEAD | grep -v '^key-recovery-submission/' || true)"
+          test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)"
+          test -z "$(git diff --no-renames --name-only origin/main HEAD | grep -v '^key-recovery-submission/' || true)"
           test -z "$(git ls-tree -r HEAD key-recovery-submission | awk '$1 != "100644" && $1 != "100755"')"
           # main's copy sets `build = false`: nothing runs at build time.
           git diff --quiet origin/main HEAD -- key-recovery-submission/Cargo.toml
@@ -216,7 +235,7 @@ jobs:
           # the last minute, and this step then fails the run. Round and
           # randomness come from runner's output, never from the response.
           curl -fsS --retry 5 --retry-delay 10 --max-filesize 4096 "$DRAND_URL" > "$RUNNER_TEMP/beacon.json"
-          verified=$(target/release/runner seed --beacon "$RUNNER_TEMP/beacon.json" --commit "$COMMIT")
+          verified=$(target/release/runner seed --beacon "$RUNNER_TEMP/beacon.json" --commit "${{ steps.replay.outputs.sha }}")
           round=$(echo "$verified" | jq -r .round)
           randomness=$(echo "$verified" | jq -r .randomness)
           seed=$(echo "$verified" | jq -r .seed)
@@ -329,6 +348,7 @@ jobs:
         if: always()
         env:
           PR_INPUT: ${{ inputs.pr }}
+          REPLAYED: ${{ steps.replay.outputs.sha }}
           STARTED: ${{ steps.run.outputs.started }}
           FINISHED: ${{ steps.run.outputs.finished }}
           DRAND_ROUND: ${{ steps.seed.outputs.round }}
@@ -339,6 +359,7 @@ jobs:
           BUILD_COMPILED: ${{ steps.build.outputs.compiled }}
           RUNNER_LABEL: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
           SMOKE: ${{ inputs.n != '' || inputs.secs != '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p trusted
           # The build step also ends what the build left running, as root;
@@ -348,7 +369,8 @@ jobs:
           infrastructure_failure=false
           if [ -z "$STARTED" ] && [ "$did_not_compile" = false ]; then infrastructure_failure=true; fi
           jq -n \
-            --arg commit "$COMMIT" \
+            --arg commit "${REPLAYED:-}" \
+            --arg head "$COMMIT" \
             --argjson pr "$PR_INPUT" \
             --arg started "$STARTED" \
             --arg finished "$FINISHED" \
@@ -364,7 +386,7 @@ jobs:
             --arg run_id "$GITHUB_RUN_ID" \
             --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson smoke "$SMOKE" \
-            '{commit: $commit, pr: $pr, started: $started, finished: $finished, budget_secs: $budget_secs,
+            '{commit: $commit, head: $head, pr: $pr, started: $started, finished: $finished, budget_secs: $budget_secs,
               drand: {round: $drand_round, randomness: $drand_randomness}, seed: $seed,
               runner: {label: $runner_label, cpu: $cpu, vcpus: $vcpus},
               bench_exit: $bench_exit, infrastructure_failure: $infrastructure_failure,
@@ -375,11 +397,11 @@ jobs:
           if git cat-file -e "$toml" 2>/dev/null && [ "$(git cat-file -s "$toml")" -le 65536 ]; then
             git cat-file blob "$toml" > trusted/SUBMISSION.toml
           fi
-          # The pull request title as intake wrote it when the label went on:
-          # the commit's subject, `PR #<n>: <title>`. Also from the object
-          # store and bounded.
-          if size=$(git cat-file -s HEAD 2>/dev/null) && [ "$size" -le 65536 ]; then
-            git log -1 --format=%s HEAD > trusted/subject.txt
+          # The pull request title at dispatch, written as `PR #<n>: <title>`
+          # so publication can freeze it. Bounded.
+          title=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title --jq .title 2>/dev/null || true)
+          if [ -n "$title" ] && [ "${#title}" -le 2000 ]; then
+            printf 'PR #%s: %s\n' "$PR" "$title" > trusted/subject.txt
           fi
           if [ -s trusted/score.json ]; then
             {
@@ -447,7 +469,7 @@ jobs:
         id: fold
         run: |
           pr=$(jq -r .pr artifact/meta.json)
-          # The author only: the title is the one in the submission commit.
+          # The author only: the title is the one frozen in subject.txt at dispatch.
           gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author > pr.json
           python3 .github/scripts/publish.py fold artifact records pr.json "${{ vars.PROMOTION_MARGIN_BITS || '10000' }}" > decision.json
           jq . decision.json
@@ -473,11 +495,18 @@ jobs:
         env:
           COMMIT: ${{ steps.fold.outputs.record_commit }}
           RECORD_ID: ${{ steps.fold.outputs.record_id }}
+          PR: ${{ steps.fold.outputs.pr }}
         run: |
-          git fetch --no-tags origin main "$COMMIT"
-          test "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2
-          git merge-base --is-ancestor "$COMMIT^" origin/main
-          test -z "$(git diff --no-renames --name-only "$COMMIT^" "$COMMIT" | grep -v '^key-recovery-submission/' || true)"
+          git fetch --no-tags origin main "$COMMIT" || git fetch --no-tags origin "pull/$PR/head"
+          git cat-file -e "$COMMIT^{commit}"
+          if [ "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2 ] \
+            && git merge-base --is-ancestor "$COMMIT^" origin/main \
+            && [ -z "$(git diff --no-renames --name-only "$COMMIT^" "$COMMIT" | grep -v '^key-recovery-submission/' || true)" ]; then
+            :
+          else
+            base=$(git merge-base origin/main "$COMMIT")
+            test -z "$(git diff --no-renames --name-only "$base" "$COMMIT" | grep -v '^key-recovery-submission/' || true)"
+          fi
           test -z "$(git ls-tree -r "$COMMIT" key-recovery-submission | awk '$1 != "100644" && $1 != "100755"')"
           git diff --quiet origin/main "$COMMIT" -- key-recovery-submission/Cargo.toml
           git checkout -q main && git reset -q --hard origin/main

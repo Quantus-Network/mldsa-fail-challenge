@@ -27,8 +27,8 @@ recomputes the decision.
 A job that stopped before the run started, for any reason but the submission
 failing to compile, is not a run: `meta.json` says so in
 `infrastructure_failure`, and `fold` then writes nothing, pushes nothing and
-leaves the pull request open with a comment asking for the `run` label
-again. Its run id is not taken, and a promotion still waiting on `main` is
+leaves the pull request open with a comment asking for another Benchmark
+dispatch. Its run id is not taken, and a promotion still waiting on `main` is
 reported as usual.
 
 Runs recorded under an older records schema are not comparable with current
@@ -44,10 +44,9 @@ agree), and otherwise it is recorded as `failed`. `report.json`,
 `SUBMISSION.toml`, `subject.txt` and the pull request author are
 display-only and never trusted: each field is kept only if it has the
 expected type and size, and anything else is dropped, never fatal. The
-title is the one the submission commit's subject carries (`subject.txt`,
-`PR #<n>: <title>` as intake wrote it when the label went on), not the
-pull request's title at publication; `termination` is kept only if it is
-one of the harness's values. Everything written is strict JSON.
+title is the one frozen in `subject.txt` at dispatch (`PR #<n>: <title>`),
+not the pull request's title at publication; `termination` is kept only if
+it is one of the harness's values. Everything written is strict JSON.
 """
 
 import json
@@ -61,7 +60,7 @@ from pathlib import Path
 SCHEMA = 3
 MAX_TEXT = 2000
 SUMMARY_FIELDS = [
-	"schema", "id", "commit", "pr", "author", "title", "name", "model", "harness", "note",
+	"schema", "id", "commit", "head", "pr", "author", "title", "name", "model", "harness", "note",
 	"started", "finished", "budget_secs", "runner", "drand", "seed", "instance",
 	"status", "rejection", "score_bits", "effective_block_size", "effective_root_hermite",
 	"first_norm", "first_over_gh", "slope", "self_reported", "bench_exit",
@@ -162,6 +161,7 @@ def load_run(artifact, pr):
 		"schema": SCHEMA,
 		"id": str(meta["run_id"]),
 		**{k: meta[k] for k in META_FIELDS},
+		"head": text(meta.get("head")),
 		"author": text(author.get("login")),
 		"title": commit_title(artifact, meta["pr"]),
 		**{k: text(submission.get(k)) for k in ["name", "model", "harness", "note"]},
@@ -217,7 +217,7 @@ def comment(run, record_before, new_record):
 
 UNRECORDED_NOTE = (
 	"The benchmark job [failed]({run_url}) before the submission ran; see the job log. "
-	"Nothing was recorded and this pull request stays open: apply the `run` label again to queue a new run."
+	"Nothing was recorded and this pull request stays open: dispatch Benchmark again to queue a new run."
 )
 
 CLOSE_NOTE = (
@@ -298,7 +298,7 @@ def decide(index, status, note):
 	return {
 		"status": status,
 		"promote": pending,
-		"record_commit": record["commit"] if pending else None,
+		"record_commit": (record.get("head") or record["commit"]) if pending else None,
 		"record_id": record["id"] if pending else None,
 		"comment": note,
 	}

@@ -7,13 +7,13 @@
 # relation, whether or not it is short enough to be a signature.
 #
 # Process matches the key-recovery track: sandboxed worker → host stream →
-# trusted sink → trusted verify → artifact → publish job that comments on the
-# PR. There is no forgery records board yet, so publish does not fold into
-# `records` or promote to `main`. There is no intake: a maintainer dispatches
-# this workflow, from main, on the pull request head they reviewed. The
-# workflow itself replays that head's forgery-submission/ onto main as a
-# single commit and scores that, so a submission may carry any number of
-# commits and the trusted crates built are always main's.
+# trusted sink → trusted verify → artifact → publish job that folds into
+# `records/forgery/`, comments on the PR and notifies the site. There is no
+# promotion to main yet. A maintainer dispatches this workflow, from main, on
+# the pull request head they reviewed. The workflow itself replays that head's
+# forgery-submission/ onto main as a single commit and scores that, so a
+# submission may carry any number of commits and the trusted crates built are
+# always main's. Smoke overrides exist only on workflow_call.
 #
 # Trust boundary: everything runs as the `runner` user except the build and
 # execution of `forge-worker`, the only binary that links the forgery
@@ -38,9 +38,6 @@ on:
       pr:
         description: Pull request number
         required: true
-      secs:
-        description: Budget override in seconds (smoke tests only)
-        default: ""
   # Lets a workflow on a feature branch exercise this one before it reaches
   # main, where workflow_dispatch becomes available. The caller must grant
   # the publish job's permissions even though that job is skipped for it;
