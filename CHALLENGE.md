@@ -22,8 +22,9 @@ seed = SHAKE256("mldsa.fail/seed/v1" ‖ drand randomness ‖ submission commit)
 ```
 
 The drand beacon round is the latest one of the League of Entropy's default
-chain when the run starts; the submission commit is fixed before the beacon
-is read. The runner checks the round's BLS signature against that chain's
+chain when the run starts. The workflow first replays the pull request head
+onto `main`; that submission commit is fixed before the beacon is read. The
+runner checks the round's BLS signature against that chain's
 public key and that the round was scheduled within the last 60 seconds, and
 stops the run otherwise: whoever serves the beacon can at most hand over a
 genuine round from that minute, not choose the seed. The round and its
@@ -112,24 +113,31 @@ sandbox is killed.
    `cargo test` and `clippy` leave it out, and `bench` itself never links
    it.
 
-2. Open a pull request against `main`. A pull request that touches anything
-   outside `key-recovery-submission/` is refused.
+2. Open a pull request against `main`. Your branch may hold as many commits as
+   you like, and may be behind `main`; it must change **only**
+   `key-recovery-submission/`, and `key-recovery-submission/Cargo.toml` must stay
+   identical to `main`'s (it sets `build = false`: no build scripts).
 
-3. A maintainer adds the `run` label. That queues exactly one benchmark run of
-   your branch head and removes the label; push again and ask again. Runs
-   are expensive, so maintainers will ask for a sentence about what changed
-   before labelling a repeat.
+3. A maintainer dispatches the Benchmark workflow on your pull request's head
+   commit. The workflow does not check out or run that commit: it reads its
+   `key-recovery-submission/` tree, replays it onto the current `main` as one commit
+   of its own, and builds and scores that. Everything outside your crate is
+   therefore `main`'s, whatever your branch is based on. A head that changes
+   anything else, holds a symlink or submodule under `key-recovery-submission/`, or
+   alters `key-recovery-submission/Cargo.toml` is refused before anything is built.
+   Runs are expensive, so maintainers will ask for a sentence about what changed
+   before dispatching a repeat. Push again and ask again.
 
 4. The result is posted on your pull request, with the seed, the drand round,
    the run log and the basis as artifacts. If it beats the standing record by
    more than 10000 bits (`PROMOTION_MARGIN_BITS`), your `key-recovery-submission/` is
    committed to `main` and your name goes on the board at
    [mldsa.fail](https://mldsa.fail).
-   The pull request is then closed. A smoke test leaves it open, and so does
-   a publication that did not finish. If the benchmark job stops before your
-   code runs, for any reason but your crate failing to compile, nothing is
-   recorded: the pull request stays open and a maintainer applies the `run`
-   label again. Merging the pull request is not how a record lands on `main`.
+   The pull request is then closed. A publication that did not finish leaves
+   it open. If the benchmark job stops before your code runs, for any reason
+   but your crate failing to compile, nothing is recorded: the pull request
+   stays open and a maintainer dispatches Benchmark again. Merging the pull
+   request is not how a record lands on `main`.
 
 ## Dependencies and sandbox
 
@@ -169,7 +177,7 @@ the record only if it beats the standing score by more than the promotion
 margin (`PROMOTION_MARGIN_BITS`, a repository variable: 10000 bits). Three
 full 7200 s Progressive BKZ runs, block sizes 10 through 60, spread by 9645
 bits (`score_bits` max − min) on the reference runner. Smoke-test runs with a
-reduced budget or instance are recorded but never ranked. Runs are recorded
+reduced budget or instance are not published and never ranked. Runs are recorded
 once: re-running a benchmark attempt does not change what was recorded for
 that run.
 
