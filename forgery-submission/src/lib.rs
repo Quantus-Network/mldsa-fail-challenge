@@ -231,7 +231,7 @@ impl ForgerImpl {
 		let solve_ok = prim_ok && simd_solve_selftest(&pre);
 		let use_simd = solve_ok;
 		eprintln!(
-			"[forger] avx512_available={avail} primitives_ok={prim_ok} solve_ok={solve_ok} use_simd={use_simd}"
+			"[forger] avx2_available={avail} primitives_ok={prim_ok} solve_ok={solve_ok} use_simd={use_simd}"
 		);
 		ForgerImpl {
 			pre,
@@ -280,7 +280,7 @@ impl Forger for ForgerImpl {
 					let mut w3 = [0i64; N];
 					let mut count = 0u64;
 					let mut brng = if use_simd {
-						let mut s = [0u64; 8];
+						let mut s = [0u64; 4];
 						for x in s.iter_mut() {
 							*x = next_u64(&mut rng);
 						}
@@ -300,7 +300,7 @@ impl Forger for ForgerImpl {
 						let (c_hat, _challenge) = pre.challenge_from_tail(&tail);
 						if use_simd {
 							let c_mt1 = pre.c_mt1_from_hat(&c_hat);
-							for _ in 0..(DELTAS_PER_CHALLENGE / 8) {
+							for _ in 0..(DELTAS_PER_CHALLENGE / 4) {
 								let br = brng.as_mut().expect("batch rng");
 								let new_best = unsafe {
 									simd::eval_batch(
@@ -312,7 +312,7 @@ impl Forger for ForgerImpl {
 										&mut best_w3,
 									)
 								};
-								count += 8;
+								count += 4;
 								if new_best < best_max {
 									best_max = new_best;
 									best_v = v;
